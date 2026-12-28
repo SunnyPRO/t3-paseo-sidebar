@@ -12,11 +12,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SunnyPRO/t3-sidebar.git"
+    "url": "git+https://github.com/SunnyPRO/t3-paseo-sidebar.git"
   },
-  "homepage": "https://github.com/SunnyPRO/t3-sidebar#readme",
+  "homepage": "https://github.com/SunnyPRO/t3-paseo-sidebar#readme",
   "bugs": {
-    "url": "https://github.com/SunnyPRO/t3-sidebar/issues"
+    "url": "https://github.com/SunnyPRO/t3-paseo-sidebar/issues"
   },
   "keywords": [
     "paseo",

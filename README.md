@@ -31,13 +31,13 @@ Requires Paseo **0.22.0 or later** on the daemon and app, with plugins enabled.
 Install from the Paseo Plugin Registry (search **T3 Sidebar** under **Settings → Plugins**):
 
 ```bash
-paseo plugin add SunnyPRO/t3-sidebar
+paseo plugin add SunnyPRO/t3-paseo-sidebar
 ```
 
 Or install from GitHub:
 
 ```bash
-paseo plugin add github:SunnyPRO/t3-sidebar
+paseo plugin add github:SunnyPRO/t3-paseo-sidebar
 ```
 
 For local development, install the checkout directory and reload after edits:
