@@ -35,6 +35,7 @@ import {
   wokeState,
   type ThreadState,
 } from "../shared/state";
+import { applySubagentUpdate, mayRunSubagents, runningSubagents, type SubagentIndex, type SubagentUpdate } from "../shared/subagents";
 import {
   autoSettleReason,
   buildThreadModel,
@@ -54,6 +55,7 @@ const MAX_PAGES = 10;
 const REFRESH_DEBOUNCE_MS = 750;
 const BACKSTOP_REFETCH_MS = 30_000;
 const REALTIME_CLOCK_MS = 30_000;
+const SUBAGENT_DEBOUNCE_MS = 250;
 
 type PaseoClient = ReturnType<typeof getPaseoClient>;
 type AgentEntry = Awaited<ReturnType<PaseoClient["agents"]["list"]>>["entries"][number];
@@ -185,6 +187,7 @@ function workspaceInfoOf(entry: WorkspaceEntry, hostId: string, pictures: Readon
   const isDirty = typeof gitRuntime.isDirty === "boolean" ? gitRuntime.isDirty : null;
   return {
     id,
+    status: optionalString(raw.status),
     projectRef,
     projectPicture: projectId ? (pictures?.get(projectId) ?? null) : null,
     name,
@@ -206,6 +209,33 @@ function isArchivedWorkspace(entry: WorkspaceEntry): boolean {
 
 function toRawEntry(entry: AgentEntry): RawEntry {
   return entry as unknown as RawEntry;
+}
+
+/**
+ * A workspace that runs while none of its chats does: an agent in a terminal can be why. Paseo tells
+ * plugins which terminals exist but not what they do, so with one open the reason stays unknown.
+ */
+async function markTerminals(api: PaseoClient, entries: readonly RawEntry[], workspaces: Map<string, WorkspaceInfo>) {
+  const busy = new Set(entries.flatMap(({ agent }) => (agent.status === "running" && !agent.background ? [agent.workspaceId] : [])));
+  await Promise.all(
+    [...workspaces.values()]
+      .filter((info) => info.status === "running" && !busy.has(info.id))
+      .map(async (info) => {
+        const list = await api.terminals.list({ workspaceId: info.id }).catch(() => null);
+        if (!list || list.entries.length > 0) workspaces.set(info.id, { ...info, mayBeTerminal: true });
+      }),
+  );
+}
+
+/** Workspaces per host that were quiet since the subagent feed opened: the feed names all that starts after. */
+const quietSince = new Map<string, Set<string>>();
+function markKnown(serverId: string, workspaces: Map<string, WorkspaceInfo>) {
+  const quiet = quietSince.get(serverId);
+  if (!quiet) return;
+  for (const [id, info] of workspaces) {
+    if (!mayRunSubagents(info.status)) quiet.add(id);
+    if (quiet.has(id)) workspaces.set(id, { ...info, subagentsKnown: true });
+  }
 }
 
 async function loadHost(host: HostScope): Promise<HostDirectory> {
@@ -233,10 +263,13 @@ async function loadHost(host: HostScope): Promise<HostDirectory> {
       if (info) workspaceMap.set(info.id, info);
     }
   }
+  const entries = agents.entries.map(toRawEntry);
+  await markTerminals(api, entries, workspaceMap);
+  markKnown(host.serverId, workspaceMap);
   return {
     serverId: host.serverId,
     label: host.label,
-    entries: agents.entries.map(toRawEntry),
+    entries,
     workspaces: workspaceMap,
     activeWorkspaceIds,
   };
@@ -337,6 +370,56 @@ function observeHost(api: PaseoClient, invalidate: () => void): () => void {
   };
 }
 
+// Running workflows and subagents by host, then by chat. Shared by the launcher badge and the sidebar.
+const subagents = { counts: new Map() as ReadonlyMap<string, ReadonlyMap<string, number>>, listeners: new Set<() => void>() };
+const subscribeSubagents = (listener: () => void) => {
+  subagents.listeners.add(listener);
+  return () => void subagents.listeners.delete(listener);
+};
+function setSubagentCounts(serverId: string, counts: ReadonlyMap<string, number>): boolean {
+  if (sameValue(subagents.counts.get(serverId) ?? new Map(), counts)) return false;
+  subagents.counts = new Map(subagents.counts).set(serverId, counts);
+  for (const listener of [...subagents.listeners]) listener();
+  return true;
+}
+
+/** Follows the workflows and subagents of one host. The feed only tells changes, not what already runs. */
+function observeSubagents(api: PaseoClient, serverId: string, invalidate: () => void): () => void {
+  let index: SubagentIndex = new Map();
+  let opened = false;
+  // They often start together: one new count for all of them.
+  const publish = createDebouncedInvalidator(() => {
+    if (setSubagentCounts(serverId, runningSubagents(index))) invalidate();
+  }, SUBAGENT_DEBOUNCE_MS);
+  const apply = (next: SubagentIndex) => {
+    if (next === index) return;
+    index = next;
+    publish.invalidate();
+  };
+  const feed = api.observeEvents(["agent.provider_subagents.update"]);
+  const unsubscribe = feed.subscribe({
+    snapshot() {
+      // Connected again: what ended in between was not told.
+      if (opened) apply(new Map());
+      opened = true;
+      quietSince.set(serverId, new Set());
+      invalidate();
+    },
+    update(message) {
+      if (message.type !== "agent.provider_subagents.update") return;
+      apply(applySubagentUpdate(index, message.payload as SubagentUpdate, Date.now()));
+    },
+    error: (error: unknown) => console.error("[t3-sidebar] subagent observation failed", error),
+  });
+  return () => {
+    publish.cancel();
+    unsubscribe();
+    quietSince.delete(serverId);
+    setSubagentCounts(serverId, new Map());
+    void feed.release().catch((error: unknown) => console.error("[t3-sidebar] subagent observation cleanup failed", error));
+  };
+}
+
 function createDebouncedInvalidator(invalidate: () => void, delayMs: number) {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   return {
@@ -429,10 +512,12 @@ export function useSidebarModel(): SidebarModel {
           void queryClient.invalidateQueries({ queryKey });
         }, REFRESH_DEBOUNCE_MS);
         const stop = observeHost(api, debounced.invalidate);
+        const stopSubagents = observeSubagents(api, serverId, debounced.invalidate);
         const backstop = setInterval(() => debounced.invalidate(), BACKSTOP_REFETCH_MS);
         return () => {
           clearInterval(backstop);
           debounced.cancel();
+          stopSubagents();
           stop();
         };
       });
@@ -475,9 +560,10 @@ export function useSidebarModel(): SidebarModel {
   );
 
   const now = useSyncExternalStore(subscribeClock, () => clock.now, () => clock.now);
+  const subagentCounts = useSyncExternalStore(subscribeSubagents, () => subagents.counts, () => subagents.counts);
   const model = useMemo(
-    () => (data ? sharedModel({ hosts: data.hosts, preferences: prefs, now, subagentKeys }) : null),
-    [data, prefs, now, subagentKeys],
+    () => (data ? sharedModel({ hosts: data.hosts, preferences: prefs, now, subagentKeys, subagentCounts }) : null),
+    [data, prefs, now, subagentKeys, subagentCounts],
   );
 
   // Schedule the next clock change exactly when the nearest snooze wakes, otherwise

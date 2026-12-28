@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   LEGACY_SETTLED_KEY,
   STATE_KEY,
+  canSettle,
   settledState,
   snoozedState,
   pinnedState,
@@ -15,6 +16,7 @@ import {
   filterSections,
   matchesSearch,
   providerId,
+  subagentsLabel,
   type HostDirectory,
   type RawAgent,
 } from "../client/model.ts";
@@ -286,6 +288,36 @@ test("a dragged order wins over activity", () => {
   assert.deepEqual(sections.active.map((t) => t.agentId), ["old", "new"]);
 });
 
+test("a running workflow makes its idle chat wait", () => {
+  const place = (id: string, status: string, subagentsKnown = false) => [id, { id, status, subagentsKnown } as never] as const;
+  const at = (minute: number) => `2026-12-28T09:${minute}:00.000Z`;
+  const directory: HostDirectory = {
+    ...host([
+      { agent: rawAgent("counted") },
+      { agent: rawAgent("missed-end") },
+      { agent: rawAgent("older", { workspaceId: "ws-shared", updatedAt: at(10) }) },
+      { agent: rawAgent("newer", { workspaceId: "ws-shared", updatedAt: at(20) }) },
+      { agent: rawAgent("turn", { workspaceId: "ws-turn", status: "running" }) },
+      { agent: rawAgent("beside", { workspaceId: "ws-turn" }) },
+      { agent: rawAgent("asks", { pendingPermissions: [{ id: "p", kind: "tool" }] }) },
+    ]),
+    workspaces: new Map([place("ws-counted", "running", true), place("ws-missed-end", "done"), place("ws-shared", "running"), place("ws-turn", "running"), place("ws-asks", "needs_input")]),
+  };
+  const counts = new Map([["srv1", new Map([["counted", 13], ["missed-end", 1], ["asks", 2]])]]);
+  const { threads } = buildThreadModel({ hosts: [directory], preferences: PREFERENCES, now: NOW, subagentCounts: counts });
+  const look = Object.fromEntries(threads.map((t) => [t.agentId, [t.lane, t.waiting, subagentsLabel(t)]]));
+  assert.deepEqual(look, {
+    counted: ["working", true, "13"],
+    "missed-end": ["active", false, "0"],
+    older: ["active", false, "0"],
+    newer: ["working", true, "1+"],
+    turn: ["working", false, "0"],
+    beside: ["active", false, "0"],
+    asks: ["active", true, "2+"],
+  });
+  assert.equal(canSettle(threads[0]!.agent).ok, false);
+});
+
 test("running tasks and Ultracode come from the chat's own snapshot", () => {
   const [plain, busy] = build([
     rawAgent("plain"),
@@ -296,8 +328,8 @@ test("running tasks and Ultracode come from the chat's own snapshot", () => {
       options: { ultracode: true },
     }),
   ]).threads;
-  assert.deepEqual([plain!.runningTasks, plain!.ultracode], [0, false]);
-  assert.deepEqual([busy!.runningTasks, busy!.ultracode], [4, true]);
+  assert.deepEqual([plain!.subagents, plain!.backgroundTasks, plain!.ultracode], [0, 0, false]);
+  assert.deepEqual([busy!.subagents, busy!.backgroundTasks, busy!.ultracode], [1, 3, true]);
 });
 
 const DAY = 86_400_000;

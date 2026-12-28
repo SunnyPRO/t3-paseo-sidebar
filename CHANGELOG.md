@@ -2,6 +2,11 @@
 
 All notable changes to **T3 Paseo Sidebar** are recorded here.
 
+## 2.1.1 - 2026-12-28
+
+- A chat whose reply ended while a workflow or Claude's own subagents still run now shows Waiting, stays in Working and cannot be settled by accident. Before, it looked finished.
+- The number beside the agent's mark now counts workflows and subagents, without background commands, which have their own line in the details and their own icon when nothing else runs. "2+" means at least two: some may have started before the app was opened, and Paseo does not tell plugins how many.
+
 ## 2.1.0 - 2026-12-28
 
 - The plugin is now called T3 Paseo Sidebar and its id is `t3-paseo-sidebar`, so it can be installed beside the original T3-Sidebar. Pins, groups and settled chats carry over; choose the sidebar and its display settings again on each device.

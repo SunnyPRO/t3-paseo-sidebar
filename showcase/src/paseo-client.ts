@@ -32,8 +32,23 @@ const page = (entries: unknown[]) => ({
   },
 });
 
+const feeds = new Map<string, Set<(message: unknown) => void>>();
 function clientFor(host: Host) {
   return {
+    observeEvents: () => ({
+      subscribe: ({ snapshot, update }: { snapshot: () => void; update: (message: unknown) => void }) => {
+        const set = feeds.get(host.serverId) ?? new Set();
+        feeds.set(host.serverId, set.add(update));
+        snapshot();
+        return () => set.delete(update);
+      },
+      release: async () => {},
+    }),
+    terminals: {
+      list: async ({ workspaceId }: { workspaceId: string }) => ({
+        entries: host.workspaces.find((entry) => entry.id === workspaceId)?.terminals ?? [],
+      }),
+    },
     agents: {
       list: async () =>
         page(
@@ -143,6 +158,16 @@ export const host = {
   workspace: (id: string) => copy(hosts.flatMap((entry) => entry.workspaces).find((entry) => entry.id === `ws-${id}`)),
   update: (id: string, patch: Record<string, unknown>) => {
     Object.assign(hosts.flatMap((entry) => entry.agents).find((agent) => agent.id === id)!, patch);
+    changed();
+  },
+  /** One message of the subagent feed, from the host that runs the chat. */
+  subagent: (chat: string, id: string, status: string) => {
+    const { serverId } = hosts.find((entry) => entry.agents.some((agent) => agent.id === chat))!;
+    const subagent = { id, parentAgentId: chat, status };
+    feeds.get(serverId)?.forEach((send) => send({ type: "agent.provider_subagents.update", payload: { kind: "upsert", subagent } }));
+  },
+  updateWorkspace: (id: string, patch: Record<string, unknown>) => {
+    Object.assign(hosts.flatMap((entry) => entry.workspaces).find((entry) => entry.id === `ws-${id}`)!, patch);
     changed();
   },
   setPreferences: (patch: Record<string, unknown>) => {

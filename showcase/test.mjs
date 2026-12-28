@@ -129,7 +129,8 @@ test("every status and field is on screen", async (k) => {
     ok(text.includes(part), `missing ${part}`);
   }
   same(await k.page.locator('[data-testid="t3-sidebar-pr"]').evaluateAll((n) => [...new Set(n.map((e) => e.getAttribute("aria-label").split(" ").pop()))].sort()), ["closed", "draft", "merged", "open"], "pull request states");
-  same(await k.id("t3-sidebar-tasks").allInnerTexts(), ["7", "2"], "running tasks");
+  same(await k.id("t3-sidebar-tasks").allInnerTexts(), ["7"], "running subagents");
+  same(await k.id("t3-sidebar-background").allInnerTexts(), ["2"], "background tasks alone");
   same(await k.id("t3-sidebar-ultracode").count(), 2, "ultracode marks");
   same(await k.page.evaluate(() => [...t3.missingIcons]), [], "icons that do not exist");
 });
@@ -935,6 +936,42 @@ for (const [where, query] of [["phone browser", "compact=1"], ["phone app", "os=
     same(await k.page.evaluate(() => [...t3.missingIcons]), [], "icons that do not exist");
   }, query);
 }
+test("a chat waits while its workflow or subagents run, and counts them", async (k) => {
+  const feed = (chat, id, status) => k.page.evaluate((args) => t3.host.subagent(...args), [chat, id, status]);
+  const workspace = (chat, patch) => k.page.evaluate(([c, p]) => t3.host.updateWorkspace(c, p), [chat, patch]).then(() => k.wait(1150));
+  const working = async (chat) => (await k.list()).working.includes(chat);
+  const tasks = async (chat) => (await k.row(chat).locator('[data-testid="t3-sidebar-tasks"]').innerText()).trim();
+  if (!(await k.list()).working.length) await k.open("working");
+  ok(!(await working("docs")), "waits without a workflow");
+  // As when the app opens halfway: only the workspace says that something runs.
+  await workspace("docs", { status: "running" });
+  ok(await working("docs"), "a running workspace");
+  same(await tasks("docs"), "1+", "at least one");
+  await feed("docs", "w1", "running");
+  await feed("docs", "s1", "running");
+  await k.wait(1150);
+  same(await tasks("docs"), "2+", "two named, maybe more");
+  await k.menu("docs");
+  ok(await k.page.getByRole("button", { name: "Pin chat", exact: true }).count(), "no menu");
+  ok(await k.page.getByText("Stop the chat before settling.").count(), "settle offered while a workflow runs");
+  await k.page.keyboard.press("Escape");
+  await feed("docs", "w1", "completed");
+  await feed("docs", "s1", "failed");
+  await workspace("docs", { status: "done" });
+  ok(!(await working("docs")), "still waits after the end");
+  // Quiet once while the app listens: from here the number is exact.
+  await feed("docs", "w2", "running");
+  await workspace("docs", { status: "running" });
+  same(await tasks("docs"), "1", "exact");
+  // A command the workflow left running is not a second subagent.
+  await k.page.evaluate(() => t3.host.update("docs", { waitingOn: 1, backgroundWork: { count: 1 } }));
+  await k.wait(1150);
+  same(await tasks("docs"), "1", "a background command counted as a subagent");
+  await k.row("docs").screenshot({ path: `${shots}workflow-row.png` });
+  // With a terminal open nobody knows why the workspace runs.
+  await workspace("dark", { status: "running", terminals: [{ id: "t" }] });
+  ok(!(await working("dark")), "waits for a terminal");
+});
 test("details: a working chat shows how long, and it counts on", async (k) => {
   await k.touch.hold(k.row("work-1"));
   const time = async (id) => /Working · (\d+m \d\ds)/.exec(await k.id(id).innerText())?.[1];

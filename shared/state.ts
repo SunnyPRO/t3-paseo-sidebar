@@ -58,6 +58,8 @@ export type AttentionSource = {
   createdAt?: string | null;
   waitingOn?: number | null;
   backgroundWork?: { count?: number | null; runningCount?: number | null } | null;
+  /** Workflows and provider subagents that run in this chat. Added by the sidebar, see `subagents.ts`. */
+  subagentWork?: { count: number; more: boolean } | null;
   lastError?: string | null;
   activeTurn?: { startedAt?: string | null } | null;
 };
@@ -165,11 +167,12 @@ export function isError(agent: AttentionSource): boolean {
   return agent.status === "error" || agent.attentionReason === "error";
 }
 
-/** Background work or subagents the agent is currently waiting on. */
+/** Background work, workflows or subagents the agent is currently waiting on. */
 export function waitingCount(agent: AttentionSource): number {
-  if (typeof agent.waitingOn === "number" && agent.waitingOn > 0) return agent.waitingOn;
+  const subagents = agent.subagentWork?.count ?? 0;
+  if (typeof agent.waitingOn === "number" && agent.waitingOn > 0) return agent.waitingOn + subagents;
   const background = agent.backgroundWork;
-  return background?.runningCount ?? background?.count ?? 0;
+  return (background?.runningCount ?? background?.count ?? 0) + subagents;
 }
 
 export function isWaiting(agent: AttentionSource): boolean {

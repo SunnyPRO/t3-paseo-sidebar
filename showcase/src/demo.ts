@@ -35,7 +35,7 @@ type Spec = {
   permission?: "tool" | "question";
   waiting?: number;
   runningFor?: number;
-  /** Subagents and background commands running. */
+  /** Subagents running. */
   tasks?: number;
   ultracode?: boolean;
   pinned?: number;
@@ -61,7 +61,7 @@ function chat(id: string, title: string, spec: Spec) {
     activeTurn: spec.runningFor ? { turnId: "t", startedAt: iso(spec.runningFor) } : null,
     status: spec.status ?? (spec.runningFor && !spec.waiting ? "running" : "idle"),
     waitingOn: spec.waiting ?? spec.tasks ?? 0,
-    backgroundWork: { count: spec.tasks ?? spec.waiting ?? 0 },
+    backgroundWork: { count: spec.waiting ?? 0 },
     options: spec.ultracode ? { ultracode: true } : {},
     pendingPermissions: spec.permission ? [{ id: `p-${id}`, kind: spec.permission, title: "Run command" }] : [],
     requiresAttention: Boolean(spec.done || spec.permission || spec.status === "error"),

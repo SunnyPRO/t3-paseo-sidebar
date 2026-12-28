@@ -57,7 +57,7 @@ Open T3 Paseo Sidebar from the sidebar launcher, **Settings → Sidebar → Side
 | --- | --- |
 | **Pinned** | Chats you pinned from the context menu. Pinned chats stay on top even when working or snoozed. |
 | **Active** | Chats that need you now, including approvals, questions, failures and unread completions. |
-| **Working** | Agents currently running or waiting on background work, with a live elapsed timer. |
+| **Working** | Agents currently running or waiting on background work, workflows or subagents, with a live elapsed timer. |
 | **Snoozed** | Chats parked until a chosen time. They keep running in the background and wake early on a new approval, question, error or prompt. |
 | **Settled** | Chats you finished for now. A new turn brings them back, whether you, another agent or a schedule started it, and so does a question, an approval or an error. |
 
@@ -70,7 +70,7 @@ Open T3 Paseo Sidebar from the sidebar launcher, **Settings → Sidebar → Side
 - **Select several** — Ctrl/⌘ click adds a chat, Shift click takes everything between, Escape ends the selection. Right-click a selected chat, or use the bar under the list, to act on all of them. On a phone, tap the select button beside Search, tap the chats, then **Group…** or **Actions…**.
 - **Details on hover** — Rest the mouse on a row to see its status, folder, branch, changes, pull request, model and running subagents in full. On a phone, hold a finger on the row: the phone ticks and the details appear. Let go and they stay at the top of the chat's menu; move and you drag the chat.
 - **Swipe to settle** — On a phone, swipe a chat to the right until the strip turns green and the phone ticks, then let go. **Undo** brings it back. Swiping a settled chat restores it. Swiping left still closes the sidebar.
-- **Subagents and Ultracode** — Beside the agent's mark, a count shows running subagents and background tasks together (Paseo reports one number), and an icon shows that Ultracode is on.
+- **Subagents and Ultracode** — Beside the agent's mark, a robot counts running workflows and subagents; when only background tasks run, a terminal icon counts those. Another icon shows that Ultracode is on. **2+** means at least two: some may have started before the app was opened, and Paseo does not tell plugins how many. If the workspace also has a terminal open, a workflow that started before the app was opened may not show.
 - **Right-click for everything else** — Settle or restore, pin or unpin, snooze, copy the workspace path, rename the workspace, edit labels, archive the chat, or archive the workspace. Destructive actions confirm first.
 - **Undo** — Settle, snooze, pin and archive decisions show an Undo bar for a few seconds.
 - **Search and project filter** — Filter by title, project, workspace, model, branch or label, and narrow the list to one project.

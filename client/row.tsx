@@ -3,7 +3,7 @@ import { Animated, Platform, Pressable, Text, View, type GestureResponderEvent }
 import { Icon, ProjectIcon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { canSettle, formatElapsed, formatRelative, formatWakeShort } from "../shared/state";
 import { projectColor, projectMonogram } from "../shared/project-identity";
-import { providerId, type PullRequestInfo, type Thread } from "./model";
+import { providerId, backgroundText, subagentsLabel, subagentsText, type PullRequestInfo, type Thread } from "./model";
 import { StateFlash, type Flash, type FlashMotion } from "./flash";
 import { machineIcon } from "../shared/machine";
 import { statusIcons, type StatusIcon } from "./status-icons";
@@ -775,18 +775,19 @@ export const ThreadRow = memo(function ThreadRow({
       ) : null}
     </>
   );
-  const tasks = thread.runningTasks;
+  // One number: the subagents, or the background tasks when nothing else runs. The details tell both.
+  const { subagents, backgroundTasks } = thread;
   const agentMarks = !show.showAgents ? null : (
     <>
-      {tasks > 0 ? (
+      {subagents > 0 || backgroundTasks > 0 ? (
         <View
-          testID="t3-sidebar-tasks"
-          {...webTitle(`${tasks} ${tasks === 1 ? "subagent or background task" : "subagents and background tasks"} running`)}
+          testID={subagents > 0 ? "t3-sidebar-tasks" : "t3-sidebar-background"}
+          {...webTitle(subagents > 0 ? subagentsText(thread) : backgroundText(thread))}
           style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
         >
-          <Icon name="Bot" size={14} color={p.iconMuted} />
+          <Icon name={subagents > 0 ? "Bot" : "Terminal"} size={14} color={p.iconMuted} />
           <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, lineHeight: 16, fontVariant: ["tabular-nums"] }}>
-            {tasks}
+            {subagents > 0 ? subagentsLabel(thread) : backgroundTasks}
           </Text>
         </View>
       ) : null}

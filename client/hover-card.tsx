@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Animated, Platform, Text, View } from "react-native";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { machineIcon } from "../shared/machine";
-import { providerId, type Thread } from "./model";
+import { backgroundText, providerId, subagentsText, type Thread } from "./model";
 import { formatElapsed } from "../shared/state";
 import { accessibilityStatus, ProjectMark, projectLineOf, providerColor, workingStart } from "./row";
 import type { Peek } from "./touch-drag";
@@ -175,7 +175,6 @@ function ThreadDetails({
     thread.isDirty ? "uncommitted changes" : null,
   ].filter(Boolean);
   const agent = [thread.model ?? provider, thread.ultracode ? "Ultracode" : null].filter(Boolean).join(" · ");
-  const tasks = thread.runningTasks;
 
   return (
     <>
@@ -189,7 +188,8 @@ function ThreadDetails({
       {pr ? line("pr", icon("GitPullRequestArrow"), `#${pr.number ?? ""} ${pr.title}`) : null}
       {thread.labels.length > 0 ? line("labels", icon("Tag"), thread.labels.join(", ")) : null}
       {line("agent", <ProviderIcon provider={provider} hostId={thread.serverId} size={13} color={providerColor(provider, ui)} />, agent)}
-      {tasks > 0 ? line("tasks", icon("Bot"), `${tasks} ${tasks === 1 ? "subagent or background task" : "subagents and background tasks"} running`) : null}
+      {thread.subagents > 0 ? line("tasks", icon("Bot"), subagentsText(thread)) : null}
+      {thread.backgroundTasks > 0 ? line("background", icon("Terminal"), backgroundText(thread)) : null}
     </>
   );
 }

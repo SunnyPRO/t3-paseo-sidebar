@@ -21,6 +21,7 @@ import {
   type ThreadState,
   type AttentionSource,
 } from "../shared/state.ts";
+import { subagentWork } from "../shared/subagents.ts";
 
 export const NO_PROJECT_KEY = "__no_project__";
 
@@ -64,6 +65,12 @@ export type RawEntry = {
 
 export type WorkspaceInfo = {
   id: string;
+  /** Paseo's state of the whole workspace: running also while only a workflow or subagent runs. */
+  status?: string | null;
+  /** It has a terminal, where an agent can make it running too. */
+  mayBeTerminal?: boolean;
+  /** It was quiet at some time since the subagent feed opened, so the feed named all that run now. */
+  subagentsKnown?: boolean;
   projectRef: ProjectRef | null;
   /** Whether the project has a picture of its own. Null when the host does not say. */
   projectPicture?: boolean | null;
@@ -120,8 +127,12 @@ export type Thread = {
   lane: Lane;
   working: boolean;
   waiting: boolean;
-  /** Subagents and background commands running for this chat right now. */
-  runningTasks: number;
+  /** Workflows and subagents running for this chat right now, also other chats it waits for. */
+  subagents: number;
+  /** Some may have started before the app listened: `subagents` is the least it can be. */
+  moreSubagents: boolean;
+  /** Commands and the like that it left running. */
+  backgroundTasks: number;
   /** Claude may plan multi-agent workflows in this chat. */
   ultracode: boolean;
   error: boolean;
@@ -214,11 +225,15 @@ function parentLabel(agent: RawAgent): { parentAgentId: string; parentServerId: 
   return { parentAgentId, parentServerId: labels["paseo.parent-server-id"]?.trim() || null };
 }
 
-/** Counted background work that is running, plus the agents this one waits for. */
-export function runningTaskCount(agent: RawAgent): number {
+/** What runs for a chat: workflows and subagents, with the agents it waits for, and background commands. */
+export function runningWork(agent: RawAgent): Pick<Thread, "subagents" | "moreSubagents" | "backgroundTasks"> {
   const work = agent.backgroundWork?.count ?? 0;
   const awaited = Math.max(0, (agent.waitingOn ?? 0) - work);
-  return (agent.backgroundWork?.runningCount ?? work) + awaited;
+  return {
+    subagents: awaited + (agent.subagentWork?.count ?? 0),
+    moreSubagents: agent.subagentWork?.more ?? false,
+    backgroundTasks: agent.backgroundWork?.runningCount ?? work,
+  };
 }
 
 export type Activity = "input" | "approval" | "failed" | "working" | "done" | "attention" | "idle";
@@ -361,16 +376,21 @@ export function buildThreadModel(input: {
   now: number;
   /** `<serverId>/<agentId>` keys of provider-identified subagents (from the plugin snapshot). */
   subagentKeys?: ReadonlySet<string>;
+  /** Running workflows and provider subagents by host, then by chat, from the live feed. */
+  subagentCounts?: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }): ThreadModel {
-  const { hosts, preferences, now, subagentKeys } = input;
+  const { hosts, preferences, now, subagentKeys, subagentCounts } = input;
   const threads: Thread[] = [];
   /** Child to parent, both as `<serverId>/<agentId>`. */
   const parents = new Map<string, string>();
 
   for (const host of hosts) {
+    const agents = host.entries.flatMap(({ agent }) => (agent ? [agent] : []));
+    const subagents = subagentWork(agents, host.workspaces, subagentCounts?.get(host.serverId) ?? new Map());
     for (const entry of host.entries) {
-      const agent = entry.agent;
-      if (!agent || typeof agent.id !== "string" || agent.id.length === 0) continue;
+      if (!entry.agent || typeof entry.agent.id !== "string" || entry.agent.id.length === 0) continue;
+      const work = subagents.get(entry.agent.id);
+      const agent = work ? { ...entry.agent, subagentWork: work } : entry.agent;
       if (agent.background || agent.internal || agent.archivedAt) continue;
       if (
         agent.workspaceId &&
@@ -434,7 +454,7 @@ export function buildThreadModel(input: {
         lane,
         working: isWorkingState(agent),
         waiting: isWaiting(agent) && !isError(agent),
-        runningTasks: runningTaskCount(agent),
+        ...runningWork(agent),
         ultracode: isUltracode(agent),
         error: isError(agent),
         pendingInput,
@@ -567,6 +587,12 @@ export function keepThreads(previous: ThreadModel | null, next: ThreadModel): Th
   const model = { ...next, threads: keep(previous.threads, next.threads), sections };
   return sameValue(previous, model) ? previous : model;
 }
+
+/** "3", or "3+" when more may run. */
+export const subagentsLabel = (thread: Thread) => `${thread.subagents}${thread.moreSubagents ? "+" : ""}`;
+export const subagentsText = ({ subagents: count, moreSubagents }: Thread) =>
+  `${moreSubagents ? "At least " : ""}${count} ${count === 1 ? "subagent or workflow" : "subagents and workflows"} running`;
+export const backgroundText = ({ backgroundTasks: count }: Thread) => `${count} background ${count === 1 ? "task" : "tasks"} running`;
 
 /** Why an Active chat may settle by itself now, as the mark stored with it. Null leaves it. */
 export function autoSettleReason(thread: Thread, prefs: Preferences, now: number): string | null {

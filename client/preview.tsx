@@ -40,7 +40,7 @@ function sampleHosts(now: number): HostDirectory[] {
     { id: "sample-helper", title: "Look up the old bucket names", machine: "build-server", project: "api", ago: 2 * HOUR_MS, workspace: { branch: "cleanup-buckets" } },
     {
       id: "sample-working", title: "Add Apple Pay to checkout", machine: "macbook-pro", project: "mobile", ago: 3 * MINUTE_MS, status: "running",
-      activeTurn: { turnId: "t", startedAt: iso(3 * MINUTE_MS) }, backgroundWork: { count: 7 }, options: { ultracode: true },
+      activeTurn: { turnId: "t", startedAt: iso(3 * MINUTE_MS) }, waitingOn: 7, options: { ultracode: true },
       workspace: { branch: "apple-pay", diffStat: { additions: 131, deletions: 4 }, pullRequest: { ...pullRequest(911), isDraft: true } },
     },
   ];
