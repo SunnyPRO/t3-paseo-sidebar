@@ -79,7 +79,7 @@ export function T3SidebarSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   }
   if (prefs.status !== "ready") {
     return (
-      <SettingsSection title="T3 Sidebar">
+      <SettingsSection title="T3 Paseo Sidebar">
         <Text style={[danger, { padding: 16 }]}>
           {prefs.error ?? "Could not load this device's settings."}
         </Text>

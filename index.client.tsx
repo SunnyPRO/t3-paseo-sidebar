@@ -10,7 +10,7 @@ export default function contribute(client: PluginClientContext) {
 
   const removeView = client.addSidebarView({
     id: SIDEBAR_VIEW_ID,
-    title: "T3 Sidebar",
+    title: "T3 Paseo Sidebar",
     description:
       "Pinned, active, working, snoozed and settled chats with T3 Code-style inbox actions.",
     Component: (props: PluginSidebarViewProps) => (
@@ -20,20 +20,20 @@ export default function contribute(client: PluginClientContext) {
 
   const removeSettings = client.addSettingsScreen({
     id: SETTINGS_SCREEN_ID,
-    title: "T3 Sidebar settings",
+    title: "T3 Paseo Sidebar settings",
     icon: "Settings",
     Component: T3SidebarSettingsScreen,
   });
 
   const removeLauncher = client.addSidebarHeaderItem({
     id: "t3-sidebar-launcher",
-    title: "T3 Sidebar",
+    title: "T3 Paseo Sidebar",
     Component: createT3SidebarLauncher(client),
   });
 
   const removeToggle = client.addCommandCenterItem({
     id: "toggle-t3-sidebar",
-    title: "Toggle T3 Sidebar",
+    title: "Toggle T3 Paseo Sidebar",
     icon: "PanelLeft",
     keywords: ["sidebar", "inbox", "t3", "threads", "settle", "snooze", "view"],
     context: "global",
@@ -44,7 +44,7 @@ export default function contribute(client: PluginClientContext) {
 
   const removeConfigure = client.addCommandCenterItem({
     id: "configure-t3-sidebar",
-    title: "Configure T3 Sidebar",
+    title: "Configure T3 Paseo Sidebar",
     icon: "Settings",
     keywords: ["settings", "preferences", "t3", "sidebar", "snooze", "auto-settle"],
     context: "global",

@@ -20,7 +20,7 @@ export function createT3SidebarLauncher(client: PluginClientContext) {
     return (
       <SidebarRow
         icon="Inbox"
-        label="T3 Sidebar"
+        label="T3 Paseo Sidebar"
         active={active}
         onPress={() => void controller.toggle(SIDEBAR_VIEW_ID)}
         trailing={

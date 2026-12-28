@@ -26,5 +26,5 @@ await build({
 });
 writeFileSync(
   here("dist/index.html"),
-  '<!doctype html><meta charset="utf-8"><title>T3 Sidebar showcase</title><body><div id="root"></div><script src="app.js"></script></body>',
+  '<!doctype html><meta charset="utf-8"><title>T3 Paseo Sidebar showcase</title><body><div id="root"></div><script src="app.js"></script></body>',
 );

@@ -1,6 +1,6 @@
 {
-  "id": "t3-sidebar",
-  "name": "T3 Sidebar",
+  "id": "t3-paseo-sidebar",
+  "name": "T3 Paseo Sidebar",
   "description": "T3 Code's inbox for Paseo: pinned, active, working, snoozed and settled chats with T3 Code's own palette, rows, status slots and motion.",
   "icon": "assets/icon.png",
   "media": [

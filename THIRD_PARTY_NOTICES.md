@@ -1,6 +1,6 @@
 # Third-party notices
 
-T3 Sidebar is an independent, unofficial Paseo plugin. It is not affiliated with or endorsed by
+T3 Paseo Sidebar is an independent, unofficial Paseo plugin. It is not affiliated with or endorsed by
 T3 Tools Inc., Paseo, or the authors of the projects below.
 
 - **T3 Code** (https://github.com/pingdotgg/t3code), MIT License, copyright T3 Tools Inc.
@@ -19,6 +19,6 @@ T3 Tools Inc., Paseo, or the authors of the projects below.
 - **T3-Sidebar** by safouane2de-del (https://github.com/safouane2de-del/paseo-T3-Sidebar).
   - Starting point and original attribution for this plugin's sidebar integration.
 - **ε⊤ Themes** by matchy233 (https://github.com/matchy233/paseo-t3-themes), MIT License.
-  - Optional companion theme plugin. T3 Sidebar detects its palettes at runtime; no code from it
+  - Optional companion theme plugin. T3 Paseo Sidebar detects its palettes at runtime; no code from it
     is bundled. Its palette mapping was used to recognise the active T3 theme through Paseo's
     eleven-token plugin theme API.

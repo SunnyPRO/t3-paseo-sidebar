@@ -1,5 +1,5 @@
 /**
- * Pure state, lane and snooze logic for T3 Sidebar.
+ * Pure state, lane and snooze logic for T3 Paseo Sidebar.
  *
  * The state lives in each chat's own Paseo agent metadata, so settle / snooze / pin
  * choices follow the chat across devices and hosts without a central server. The

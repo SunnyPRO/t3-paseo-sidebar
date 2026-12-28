@@ -1,6 +1,6 @@
 {
-  "name": "paseo-t3-sidebar",
-  "version": "2.0.0",
+  "name": "t3-paseo-sidebar",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "T3 Code's inbox for Paseo: pinned, active, working, snoozed and settled chats with T3 Code's palette, rows, status slots and motion.",

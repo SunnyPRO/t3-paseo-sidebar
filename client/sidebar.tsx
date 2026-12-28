@@ -1032,7 +1032,7 @@ export function T3SidebarView({
             {openSettings ? (
               <ActionButton
                 ui={ui}
-                label="T3 Sidebar settings"
+                label="T3 Paseo Sidebar settings"
                 icon="Settings"
                 small
                 onPress={() => {
@@ -1142,7 +1142,7 @@ export function T3SidebarView({
           {compact && openSettings ? (
             <ActionButton
               ui={ui}
-              label="T3 Sidebar settings"
+              label="T3 Paseo Sidebar settings"
               icon="Settings"
               small
               onPress={() => {

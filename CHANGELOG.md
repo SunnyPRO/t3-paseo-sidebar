@@ -1,9 +1,10 @@
 # Changelog
 
-All notable changes to **T3 Sidebar** are recorded here.
+All notable changes to **T3 Paseo Sidebar** are recorded here.
 
-## Unreleased
+## 2.1.0 - 2026-12-28
 
+- The plugin is now called T3 Paseo Sidebar and its id is `t3-paseo-sidebar`, so it can be installed beside the original T3-Sidebar. Pins, groups and settled chats carry over; choose the sidebar and its display settings again on each device.
 - Working, Snoozed and Settled are docked at the bottom again instead of scrolling out of view, and remember whether they are open.
 - Added named chat groups that expand and collapse, with pin, snooze, settle, rename and ungroup for the whole group, and an optional "Group by project" view. Chats opened by another chat join its group by themselves. Groups are a Labs feature in T3 Code; here they are on and can be turned off.
 - Drag chats and groups with a mouse or a finger to sort, pin, group, settle or restore them, and sort Working chats among themselves. The order is saved with the chat.
