@@ -1,28 +1,61 @@
 {
-  "name": "paseo-thread-inbox",
-  "scripts": {
-    "typecheck": "tsc --noEmit"
-  },
-  "devDependencies": {
-    "@getpaseo/plugin": "0.18.1",
-    "@types/react": "^19.1.0",
-    "react": "19.1.0",
-    "react-native": "0.81.5",
-    "typescript": "~5.9.3"
-  },
-  "version": "1.1.0",
-  "description": "A searchable inbox sidebar for Paseo chats",
+  "name": "paseo-t3-sidebar",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "T3 Code's inbox for Paseo: pinned, active, working, snoozed and settled chats with T3 Code's palette, rows, status slots and motion.",
+  "license": "MIT",
+  "author": "SunnyPRO (https://github.com/SunnyPRO)",
+  "contributors": [
+    "safouane2de-del (original T3-Sidebar)",
+    "Michael Yong (bb-plugin-t3sidebar design lineage)"
+  ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/safouane2de-del/paseo-T3-Sidebar.git"
+    "url": "git+https://github.com/SunnyPRO/t3-sidebar.git"
+  },
+  "homepage": "https://github.com/SunnyPRO/t3-sidebar#readme",
+  "bugs": {
+    "url": "https://github.com/SunnyPRO/t3-sidebar/issues"
+  },
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "t3code",
+    "inbox",
+    "sidebar",
+    "snooze",
+    "settle"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "files": [
-    "paseo-plugin.json",
     "index.client.tsx",
-    "client/",
+    "client",
+    "shared",
+    "paseo-plugin.json",
     "OVERVIEW.md",
+    "README.md",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE",
     "LICENSE.paseo",
     "LICENSE.upstream",
-    "assets/"
-  ]
+    "LICENSE.upstream-t3code",
+    "assets"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.22.2",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "~5.9.3",
+    "zod": "^4.4.3"
+  }
 }

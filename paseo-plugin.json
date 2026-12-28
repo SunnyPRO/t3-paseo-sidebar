@@ -1,11 +1,13 @@
 {
-  "id": "thread-inbox",
-  "name": "T3-Sidebar",
-  "description": "Organize Paseo chats in a searchable inbox with working and settled sections.",
-  "requirements": {
-    "paseo": ">=0.18.1"
-  },
+  "id": "t3-sidebar",
+  "name": "T3 Sidebar",
+  "description": "T3 Code's inbox for Paseo: pinned, active, working, snoozed and settled chats with T3 Code's own palette, rows, status slots and motion.",
+  "icon": "assets/icon.png",
   "media": [
-    "assets/sidebar.png"
-  ]
+    "assets/sidebar.png",
+    "assets/actions.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.22.0"
+  }
 }

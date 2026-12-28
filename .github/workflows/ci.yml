@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - name: Check listing files
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, existsSync } from 'node:fs'
+          import assert from 'node:assert/strict'
+          const manifest = JSON.parse(readFileSync('paseo-plugin.json', 'utf8'))
+          assert.equal(manifest.id, 't3-sidebar')
+          const overview = readFileSync('OVERVIEW.md', 'utf8')
+          assert.ok(overview.trim())
+          assert.doesNotMatch(overview, /\bpaseo\s+plugin\s+(?:add|install)\b|\bnpm\s+(?:i|install)\b|\u2014/iu)
+          assert.ok(manifest.media.length)
+          for (const asset of [manifest.icon, ...manifest.media]) {
+            assert.match(asset, /^assets\/[a-z0-9.-]+\.png$/i)
+            assert.ok(existsSync(asset), asset)
+            assert.equal(readFileSync(asset).subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+          }
+          JS

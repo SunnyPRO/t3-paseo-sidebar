@@ -1,21 +1,134 @@
-# T3-Sidebar
+<div align="center">
+  <img src="assets/icon.png" width="84" height="84" alt="T3 Sidebar icon" />
+  <h1>T3 Sidebar</h1>
+  <p><strong>T3 Code's inbox, rebuilt for Paseo.</strong> Pinned, Active, Working, Snoozed and Settled chats with T3 Code's rows, status slots, colors and motion.</p>
+  <p>
+    <img src="https://img.shields.io/badge/Paseo-%E2%89%A5%200.22.0-346bf1?style=flat-square" alt="Paseo 0.22.0 or later" />
+    <img src="https://img.shields.io/badge/license-MIT-00bc7d?style=flat-square" alt="MIT license" />
+    <img src="https://img.shields.io/badge/platforms-Desktop%20%C2%B7%20Web%20%C2%B7%20iOS%20%C2%B7%20Android-27272a?style=flat-square" alt="Platforms: Desktop, Web, iOS, Android" />
+  </p>
+  <p>
+    <a href="#install">Install</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#the-t3-code-look">The T3 Code look</a> ·
+    <a href="#privacy-and-data">Privacy and data</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
+  </p>
+</div>
 
-<img src="assets/sidebar.png" alt="T3-Sidebar with private chat details covered" width="400">
+![T3 Sidebar in T3 Code Dark and T3 Code Light](assets/sidebar.png)
 
-A sidebar for Paseo with chat search, project filtering, working chats, and a settled shelf.
+T3 Sidebar turns Paseo's sidebar into a T3 Code-style inbox for agents. Finished work leaves your way with **Settle**. Work that can wait hides behind **Snooze** until its timer fires or a new request needs you. Running agents stay in a **Working** shelf with live timers. The look is not a loose inspiration: the palette, card rows, slim shelves, section headers, status labels and hover slot are ported from T3 Code's source.
 
-## What's new in 1.1.0
+![Hover actions, snooze presets and the thread context menu](assets/actions.png)
 
-- Right-click a chat to open its context menu; left-click to open the chat.
-- Settle or restore a chat, copy its workspace path, and manage workspace names, pins, labels, and archiving from the menu.
-- Removed the sidebar divider lines for a cleaner layout.
+## Install
 
-Install from this repository with `paseo plugin install git:safouane2de-del/paseo-T3-Sidebar`, then select T3-Sidebar in Settings > Sidebar.
+Requires Paseo **0.22.0 or later** on the daemon and app, with plugins enabled.
 
-The checkmark settles a chat. Restore it from the Settled section. The project and overall counts reflect settled chats.
+Install from the Paseo Plugin Registry (search **T3 Sidebar** under **Settings → Plugins**):
 
-On desktop, right-click a chat for actions including settling, copying its workspace path, renaming or pinning its workspace, editing workspace labels, and archiving its workspace. Workspace actions affect all chats in that workspace. Left-click opens the chat.
+```bash
+paseo plugin add SunnyPRO/t3-sidebar
+```
 
-Requires Paseo 0.18.1 or later. The desktop navigation menu uses Paseo desktop web controls. The sidebar stores settlement in agent metadata on the originating host. It reads project, workspace and agent data from connected hosts.
+Or install from GitHub:
 
-The provider and Paseo logo assets are from Paseo and are covered by LICENSE.paseo. The initial sidebar design was informed by bb-plugin-t3sidebar, whose license is included in LICENSE.upstream.
+```bash
+paseo plugin add github:SunnyPRO/t3-sidebar
+```
+
+For local development, install the checkout directory and reload after edits:
+
+```bash
+paseo plugin add /path/to/paseo-t3-sidebar
+paseo plugin reload t3-sidebar
+```
+
+Open T3 Sidebar from the sidebar launcher, **Settings → Sidebar → Sidebar view**, or the Command Center (**Toggle T3 Sidebar**). Approve the plugin in Paseo when prompted. The original T3-Sidebar plugin can stay installed because this one uses the plugin id `t3-sidebar`; simply pick **T3 Sidebar** as the active sidebar view.
+
+## Features
+
+### A T3 Code inbox, not a flat chat list
+
+| Section | What lands there |
+| --- | --- |
+| **Pinned** | Chats you pinned from the context menu. Pinned chats stay on top even when working or snoozed. |
+| **Active** | Chats that need you now, including approvals, questions, failures and unread completions. |
+| **Working** | Agents currently running or waiting on background work, with a live elapsed timer. |
+| **Snoozed** | Chats parked until a chosen time. They keep running in the background and wake early on a new approval, question, error or prompt. |
+| **Settled** | Chats you finished for now. A new message from you or a new error brings them back automatically. |
+
+- **Card rows and slim shelves** — Pinned, Active and Working use T3 Code's three-line card: project icon and name on top, title in the middle, branch or model, diff stat, labels, PR badge and provider icon underneath. Snoozed and Settled use T3 Code's 36px slim rows.
+- **Hover swaps the status slot** — Move the pointer over a row and its right-hand status/time is replaced by T3 Code's Snooze and Settle controls, plus a menu button. On touch devices use the `…` button or long-press.
+- **Right-click for everything else** — Settle or restore, pin or unpin, snooze, copy the workspace path, rename the workspace, edit labels, archive the chat, or archive the workspace. Destructive actions confirm first.
+- **Undo** — Settle, snooze, pin and archive decisions show an Undo bar for a few seconds.
+- **Search and project filter** — Filter by title, project, workspace, model, branch or label, and narrow the list to one project.
+- **Settings** — Toggle subagents, show or hide the branch line, and optionally auto-settle idle Active chats after 7, 14 or 30 days. Settings are per device.
+
+### Built to feel like T3 Code
+
+- **Status presentation** — Working, Waiting, Approval, Input, Failed, Done and Needs you each have T3 Code's label, icon and foreground color. Working and Waiting animate with the `status-pulse` timing from T3 Code's stylesheet.
+- **Real section headers** — Label, hairline rule, tabular count and trailing chevron, collapsing smoothly. Short lists push Working, Snoozed and Settled to the bottom of the sidebar.
+- **Project icons and provider marks** — Project tiles use Paseo's own project favicon/initial component, and provider marks sit muted at the right edge of the meta line.
+- **T3 Code motion** — Row surfaces cross-fade, menus step in by 4px, the section chevron rotates, and `prefers-reduced-motion` turns the motion off.
+- **Responsive** — Desktop and mobile share the same rows; the compact layout uses 44px touch targets, keeps the status visible and moves actions into a sheet.
+
+## The T3 Code look
+
+T3 Sidebar carries all six T3 Code palettes directly from
+[`pingdotgg/t3code`](https://github.com/pingdotgg/t3code) at commit
+`3b87bfebe25f9d3f5ae9ea896f9503f25833e4a6`, converted from `oklch()` to hex and generated by
+[`scripts/generate-t3-palettes.py`](scripts/generate-t3-palettes.py):
+
+- T3 Code Light / Dark
+- T3 Chat Light / Dark
+- T3 Grove Light / Dark
+- T3 Ocean Light / Dark
+- T3 Ember Light / Dark
+- T3 Iris Light / Dark
+
+Each palette includes the full T3 role set the sidebar needs: sidebar background, foreground and muted foreground, control surface, row hover/active/selected, accent, warning, error, success, info and indigo status colors. These are T3 Code's values, not approximations.
+
+**How it resolves your theme.** Paseo's plugin API exposes eleven generic theme tokens. T3 Sidebar fingerprints those tokens against all six T3 Code palettes. When a T3 Code palette is active, it recovers that theme's full role set, including sidebar whites and warning/error forecolors that Paseo does not pass to plugins. Under any non-T3 Paseo theme, the sidebar falls back to T3 Code Dark or Light to match the app's appearance, so the sidebar still reads as T3 Code.
+
+**Theme the whole app (optional).** Install the companion **T3 Themes** plugin and choose a T3 Code entry under **Settings → Appearance**:
+
+```bash
+paseo plugin add matchy233/t3-themes
+paseo plugin reload t3-themes
+```
+
+After approving it in Paseo, select **T3 Code Dark** or **T3 Code Light** (or any of the other five pairs). T3 Sidebar then uses the matching palette automatically. Check the active palette under **T3 Sidebar settings → T3 Code theme**.
+
+You can also reproduce the palette file yourself:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/pingdotgg/t3code/main/packages/shared/src/themePalettes.ts -o /tmp/themePalettes.ts
+python3 scripts/generate-t3-palettes.py /tmp/themePalettes.ts <commit>
+```
+
+## Privacy and data
+
+- **Reads** chat, workspace and project summaries from connected online Paseo hosts: titles, providers, models, status, pending request kinds, timestamps, branches, labels, diff stats and pull-request summaries.
+- **Writes** your triage decisions to the chat's Paseo metadata under `t3-sidebar.state`. Settled, snoozed and pinned states follow the chat across devices and hosts. Legacy `thread-inbox.settled` metadata is read and migrated automatically.
+- **Only explicit actions change Paseo.** Rename, labels, archive chat and archive workspace call Paseo's APIs after you confirm them in the menu. T3 Sidebar never sends messages, answers prompts, stops agents, or reads chat transcripts.
+- **No network calls.** The plugin makes no external requests. Its palettes are bundled at build time; no telemetry, accounts or tokens.
+- **Device preferences** (subagents, branch line, auto-settle, collapsed sections) stay on the device and never sync.
+
+Auto-settle only changes T3 Sidebar's inbox state while the sidebar is open. It never archives, stops or edits a chat.
+
+## Compatibility
+
+- Paseo 0.22.0 or later.
+- Desktop, web, iOS and Android. On desktop web the header hides Paseo's native sidebar search and new-workspace buttons and docks the native navigation list into a popup under the toolbar. Compact layouts keep Paseo's standard navigation.
+- Searches and filters match titles, project and workspace names, providers, models, branches and labels. Message-content search is not included.
+
+## Credits and license
+
+T3 Sidebar is MIT licensed; see [LICENSE](LICENSE). T3 Code palette values and sidebar design cues come from
+[pingdotgg/t3code](https://github.com/pingdotgg/t3code), MIT, copyright T3 Tools Inc.; its license is in
+[LICENSE.upstream-t3code](LICENSE.upstream-t3code). Paseo logos and provider icons are covered by
+[LICENSE.paseo](LICENSE.paseo). The original T3-Sidebar by safouane2de-del and the bb-plugin-t3sidebar design lineage by Michael Yong ([LICENSE.upstream](LICENSE.upstream)) are credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+T3 Sidebar is unofficial and is not affiliated with or endorsed by T3 Tools Inc. or Paseo.

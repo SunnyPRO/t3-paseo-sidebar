@@ -4,7 +4,18 @@ import { Platform } from "react-native";
 export function dockNavigation() {
   if (Platform.OS !== "web" || typeof document === "undefined") return;
   const searchStyle = document.createElement("style");
-  searchStyle.textContent = '[data-testid="thread-inbox-layout"] input:focus { outline: none; }';
+  // Our header carries its own search/new-chat controls while this view is open.
+  searchStyle.textContent = [
+    '[data-testid="t3-sidebar-layout"] input:focus { outline: none; }',
+    '#sidebar-search, #sidebar-global-new-workspace { display: none !important; }',
+    // T3 Code motion, trimmed to what contributes to the sidebar:
+    // hover rows cross-fade their surface, and menus step in by 4px.
+    '[data-testid="t3-sidebar-layout"] div:has(> [data-testid^="t3-sidebar-row-"]) { transition: background-color 120ms ease, border-color 120ms ease; }',
+    '[data-testid="t3-sidebar-layout"] [data-testid^="t3-sidebar-row-"] { transition: opacity 120ms ease; }',
+    '[data-testid="t3-sidebar-thread-menu"], [data-testid="t3-sidebar-project-picker"] { animation: t3-sidebar-step-in 140ms cubic-bezier(0.2, 0, 0, 1); }',
+    '@keyframes t3-sidebar-step-in { from { opacity: 0; transform: translateY(4px); } }',
+    '@media (prefers-reduced-motion: reduce) { [data-testid="t3-sidebar-layout"] * { animation: none !important; transition: none !important; } }',
+  ].join("\n");
   document.head.append(searchStyle);
   let cleanup = mountNavigation();
   const observer = new MutationObserver(() => {
@@ -20,7 +31,7 @@ export function dockNavigation() {
 }
 
 function findSidebar() {
-  const marker = document.querySelector('[data-testid="thread-inbox-layout"]');
+  const marker = document.querySelector('[data-testid="t3-sidebar-layout"]');
   let sidebar = marker?.parentElement;
   while (sidebar && !sidebar.querySelector('[data-testid="sidebar-footer-bottom-line"]')) {
     sidebar = sidebar.parentElement;
@@ -60,7 +71,7 @@ export function navigateHistory(direction: "back" | "forward") {
 
 function mountNavigation() {
   const sidebar = findSidebar();
-  const button = sidebar?.querySelector<HTMLElement>('[data-testid="thread-inbox-navigation"]');
+  const button = sidebar?.querySelector<HTMLElement>('[data-testid="t3-sidebar-navigation"]');
   const navigation = sidebar?.querySelector<HTMLElement>('[data-testid="sidebar-nav-scroll"]');
   if (!button || !navigation) return;
   const separator = sidebar?.querySelector<HTMLElement>('[data-testid="sidebar-nav-separator"]');
@@ -69,7 +80,7 @@ function mountNavigation() {
   if (footer) footer.style.borderTopWidth = "0px";
   const previousNav = navigation.style.cssText;
   const previousSeparator = separator?.style.display;
-  const menuId = navigation.id || "thread-inbox-native-navigation";
+  const menuId = navigation.id || "t3-sidebar-native-navigation";
   const previousId = navigation.id;
   navigation.id = menuId;
   button.setAttribute("aria-controls", menuId);
@@ -84,7 +95,7 @@ function mountNavigation() {
     navigation.style.display = open ? "flex" : "none";
     if (!open) return;
     const bounds = button.getBoundingClientRect();
-    const panel = sidebar?.querySelector('[data-testid="thread-inbox-layout"]')?.getBoundingClientRect();
+    const panel = sidebar?.querySelector('[data-testid="t3-sidebar-layout"]')?.getBoundingClientRect();
     if (!panel) return;
     const background = getComputedStyle(navigation.parentElement ?? navigation).backgroundColor;
     Object.assign(navigation.style, {
