@@ -1,12 +1,17 @@
 import type { AgentRef, ProjectRef, WorkspaceRef } from "@getpaseo/plugin/client";
-import type { Preferences } from "../shared/preferences";
+import { openedGroup, optsOutOfGroup, parseGroup, type ThreadGroup } from "../shared/groups.ts";
+import { orderValue, parseOrder, type OrderSection } from "../shared/order.ts";
+import { autoSettleDays, type Preferences } from "../shared/preferences.ts";
 import {
+  AUTO_KEY,
+  DAY_MS,
   attentionSignature,
   hasLegacySettled,
   isError,
   isEmptyState,
   isWaiting,
   isWorkingState,
+  isBusy,
   laneOf,
   needsAttention,
   parseState,
@@ -31,6 +36,9 @@ export type RawAgent = AttentionSource & {
   updatedAt: string;
   activeTurn?: { turnId: string; startedAt: string | null } | null;
   title: string | null;
+  options?: Readonly<Record<string, unknown>> | null;
+  features?: readonly { id?: string; value?: unknown }[] | null;
+  effectiveThinkingOptionId?: string | null;
   labels?: Readonly<Record<string, string>>;
   metadata?: Readonly<Record<string, unknown>>;
   archivedAt?: string | null;
@@ -57,6 +65,8 @@ export type RawEntry = {
 export type WorkspaceInfo = {
   id: string;
   projectRef: ProjectRef | null;
+  /** Whether the project has a picture of its own. Null when the host does not say. */
+  projectPicture?: boolean | null;
   name: string | null;
   title: string | null;
   directory: string | null;
@@ -104,9 +114,16 @@ export type Thread = {
   model: string | null;
   state: ThreadState;
   legacy: boolean;
+  group: ThreadGroup | null;
+  /** The group comes from the chat that opened this one, not from a choice stored on it. */
+  opened: boolean;
   lane: Lane;
   working: boolean;
   waiting: boolean;
+  /** Subagents and background commands running for this chat right now. */
+  runningTasks: number;
+  /** Claude may plan multi-agent workflows in this chat. */
+  ultracode: boolean;
   error: boolean;
   pendingInput: InputKind | null;
   attention: boolean;
@@ -115,6 +132,8 @@ export type Thread = {
   projectKey: string;
   projectName: string | null;
   projectRef: ProjectRef | null;
+  /** Whether the project has a picture of its own. Null when the host does not say. */
+  projectPicture?: boolean | null;
   workspaceName: string | null;
   directory: string;
   branch: string | null;
@@ -195,10 +214,38 @@ function parentLabel(agent: RawAgent): { parentAgentId: string; parentServerId: 
   return { parentAgentId, parentServerId: labels["paseo.parent-server-id"]?.trim() || null };
 }
 
+/** Counted background work that is running, plus the agents this one waits for. */
+export function runningTaskCount(agent: RawAgent): number {
+  const work = agent.backgroundWork?.count ?? 0;
+  const awaited = Math.max(0, (agent.waitingOn ?? 0) - work);
+  return (agent.backgroundWork?.runningCount ?? work) + awaited;
+}
+
+export type Activity = "input" | "approval" | "failed" | "working" | "done" | "attention" | "idle";
+
+/** What the agent itself is doing, whatever section the chat is in. */
+export function activityOf(thread: Thread): Activity {
+  if (thread.pendingInput) return thread.pendingInput === "question" ? "input" : "approval";
+  if (thread.error) return "failed";
+  if (thread.working) return "working";
+  if (thread.finished) return "done";
+  return thread.agent.requiresAttention ? "attention" : "idle";
+}
+
+export function isUltracode(agent: RawAgent): boolean {
+  return (
+    agent.options?.ultracode === true ||
+    agent.effectiveThinkingOptionId === "ultracode" ||
+    (Array.isArray(agent.features) &&
+      agent.features.some((feature) => feature.id === "ultracode" && feature.value === true))
+  );
+}
+
 function projectOf(host: HostDirectory, entry: RawEntry): {
   key: string;
   name: string | null;
   ref: ProjectRef | null;
+  picture: boolean | null;
   workspaceName: string | null;
   directory: string;
   branch: string | null;
@@ -231,6 +278,7 @@ function projectOf(host: HostDirectory, entry: RawEntry): {
     key: projectKey,
     name: projectName,
     ref: workspace?.projectRef ?? null,
+    picture: workspace?.projectPicture ?? null,
     workspaceName,
     directory,
     branch: rawBranch,
@@ -242,20 +290,57 @@ function projectOf(host: HostDirectory, entry: RawEntry): {
   };
 }
 
-function compareActive(a: Thread, b: Thread): number {
-  return b.activityAt - a.activityAt || a.title.localeCompare(b.title);
+/** What a section sorts by, highest first: a dragged place, else pin time, start of work or activity. */
+export function sortValue(thread: Thread, section: OrderSection): number {
+  const order = parseOrder(thread.agent.metadata);
+  if (section === "working") {
+    const sent = maxMs(parseMs(thread.agent.lastUserMessageAt), thread.createdAtMs);
+    // A chat starts new turns by itself; only your own message gives up its dragged place.
+    return orderValue(order, section, maxMs(thread.startedAt, sent), sent);
+  }
+  if (section === "active") return orderValue(order, section, thread.activityAt, thread.activityAt);
+  const pinnedAt = parseMs(thread.pinnedAt);
+  // Chats a pinned group brings along list after the pinned ones.
+  if (pinnedAt === null) return thread.activityAt - 1e13;
+  return orderValue(order, section, pinnedAt, pinnedAt);
 }
 
-function comparePinned(a: Thread, b: Thread): number {
-  const pa = parseMs(a.pinnedAt) ?? 0;
-  const pb = parseMs(b.pinnedAt) ?? 0;
-  return pb - pa || b.activityAt - a.activityAt || a.title.localeCompare(b.title);
-}
+const compareIn = (section: OrderSection) => (a: Thread, b: Thread) =>
+  sortValue(b, section) - sortValue(a, section) ||
+  b.activityAt - a.activityAt ||
+  a.title.localeCompare(b.title);
 
-function compareWorking(a: Thread, b: Thread): number {
-  const sendOf = (thread: Thread) =>
-    maxMs(thread.startedAt, parseMs(thread.agent.lastUserMessageAt), thread.createdAtMs);
-  return sendOf(b) - sendOf(a) || a.title.localeCompare(b.title);
+/**
+ * Chats another chat opened list as a group under it, as in T3 Code. A chat keeps a group it was
+ * given itself, and one taken out stays out.
+ */
+function groupOpenedThreads(threads: Thread[], parents: ReadonlyMap<string, string>) {
+  const byKey = new Map(threads.map((thread) => [thread.key, thread]));
+  const rootOf = (thread: Thread): Thread => {
+    const seen = new Set<string>();
+    let current = thread;
+    while (!seen.has(current.key)) {
+      seen.add(current.key);
+      const parent = byKey.get(parents.get(current.key) ?? "");
+      if (!parent) break;
+      current = parent;
+    }
+    return current;
+  };
+  const families = new Map<Thread, Thread[]>();
+  for (const thread of threads) {
+    const root = rootOf(thread);
+    families.set(root, [...(families.get(root) ?? []), thread]);
+  }
+  for (const [root, family] of families) {
+    if (family.length < 2) continue;
+    const group = root.group ?? openedGroup(root.agentId, root.title);
+    for (const thread of family) {
+      if (thread.group || optsOutOfGroup(thread.agent.metadata)) continue;
+      thread.group = group;
+      thread.opened = true;
+    }
+  }
 }
 
 function compareSnoozed(a: Thread, b: Thread): number {
@@ -279,6 +364,8 @@ export function buildThreadModel(input: {
 }): ThreadModel {
   const { hosts, preferences, now, subagentKeys } = input;
   const threads: Thread[] = [];
+  /** Child to parent, both as `<serverId>/<agentId>`. */
+  const parents = new Map<string, string>();
 
   for (const host of hosts) {
     for (const entry of host.entries) {
@@ -296,8 +383,12 @@ export function buildThreadModel(input: {
       const key = `${host.serverId}/${agent.id}`;
       const labelParent = parentLabel(agent);
       const providerParent = subagentKeys?.has(key) ?? false;
-      const isSubagent = providerParent || labelParent !== null;
+      // A chat opened by another chat lists in its group; a provider's own helpers stay hidden.
+      const isSubagent = providerParent && labelParent === null;
       if (isSubagent && !preferences.showSubagents) continue;
+      if (labelParent) {
+        parents.set(key, `${labelParent.parentServerId ?? host.serverId}/${labelParent.parentAgentId}`);
+      }
 
       const stored = parseState(agent.metadata);
       const legacy = hasLegacySettled(agent.metadata) && isEmptyState(stored);
@@ -310,7 +401,8 @@ export function buildThreadModel(input: {
             },
           }
         : stored;
-      const lane = laneOf(agent, state, now);
+      const natural = laneOf(agent, state, now);
+      const lane = natural === "working" && !preferences.workingSection ? "active" : natural;
       const place = projectOf(host, entry);
       const createdAtMs = parseMs(agent.createdAt) ?? 0;
       const activityAt = maxMs(
@@ -337,9 +429,13 @@ export function buildThreadModel(input: {
         model: agent.model,
         state,
         legacy,
+        group: preferences.threadGroups ? parseGroup(agent.metadata) : null,
+        opened: false,
         lane,
         working: isWorkingState(agent),
         waiting: isWaiting(agent) && !isError(agent),
+        runningTasks: runningTaskCount(agent),
+        ultracode: isUltracode(agent),
         error: isError(agent),
         pendingInput,
         attention: needsAttention(agent) && lane !== "snoozed" && lane !== "settled",
@@ -348,6 +444,7 @@ export function buildThreadModel(input: {
         projectKey: place.key,
         projectName: place.name,
         projectRef: place.ref,
+        projectPicture: place.picture,
         workspaceName: place.workspaceName,
         directory: place.directory,
         branch: place.branch,
@@ -367,10 +464,21 @@ export function buildThreadModel(input: {
     }
   }
 
+  if (preferences.threadGroups) groupOpenedThreads(threads, parents);
+
+  // One pinned chat brings its whole group into Pinned.
+  const pinnedGroups = new Set(
+    threads.flatMap((thread) => (thread.lane === "pinned" && thread.group ? [thread.group.id] : [])),
+  );
+  const listsPinned = (thread: Thread) =>
+    thread.lane === "pinned" ||
+    (thread.lane === "active" && thread.group !== null && pinnedGroups.has(thread.group.id));
   const sections: Sections = {
-    pinned: threads.filter((thread) => thread.lane === "pinned").sort(comparePinned),
-    active: threads.filter((thread) => thread.lane === "active").sort(compareActive),
-    working: threads.filter((thread) => thread.lane === "working").sort(compareWorking),
+    pinned: threads.filter(listsPinned).sort(compareIn("pinned")),
+    active: threads
+      .filter((thread) => thread.lane === "active" && !listsPinned(thread))
+      .sort(compareIn("active")),
+    working: threads.filter((thread) => thread.lane === "working").sort(compareIn("working")),
     snoozed: threads.filter((thread) => thread.lane === "snoozed").sort(compareSnoozed),
     settled: threads.filter((thread) => thread.lane === "settled").sort(compareSettled),
   };
@@ -406,6 +514,75 @@ export function buildThreadModel(input: {
   };
 }
 
+/** Deep equality for JSON-like data. Equal references end it early, which is the usual case. */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameValue(item, b[index]));
+  }
+  if (a instanceof Map || b instanceof Map) {
+    return a instanceof Map && b instanceof Map && a.size === b.size && [...a].every(([key, item]) => b.has(key) && sameValue(item, b.get(key)));
+  }
+  if (a instanceof Set || b instanceof Set) {
+    return a instanceof Set && b instanceof Set && a.size === b.size && [...a].every((item) => b.has(item));
+  }
+  const left = Object.entries(a);
+  return left.length === Object.keys(b).length && left.every(([key, item]) => key in b && sameValue(item, (b as Record<string, unknown>)[key]));
+}
+
+/** `next`, with every host entry and workspace that did not change kept from `previous`. */
+export function keepDirectory(previous: HostDirectory | undefined, next: HostDirectory): HostDirectory {
+  if (!previous || previous.serverId !== next.serverId) return next;
+  const before = new Map(previous.entries.map((entry) => [entry.agent.id, entry]));
+  const entries = next.entries.map((entry) => {
+    const old = before.get(entry.agent.id);
+    return old && sameValue(old, entry) ? old : entry;
+  });
+  const workspaces = new Map(
+    [...next.workspaces].map(([id, info]) => {
+      const old = previous.workspaces.get(id);
+      return [id, old && sameValue(old, info) ? old : info];
+    }),
+  );
+  const kept = { ...next, entries, workspaces };
+  return sameValue(previous, kept) ? previous : kept;
+}
+
+/** `next`, with unchanged chats and lists kept from `previous`, so their rows need no drawing. */
+export function keepThreads(previous: ThreadModel | null, next: ThreadModel): ThreadModel {
+  if (!previous) return next;
+  const before = new Map(previous.threads.map((thread) => [thread.key, thread]));
+  const kept = new Map<string, Thread>();
+  for (const thread of next.threads) {
+    const old = before.get(thread.key);
+    kept.set(thread.key, old && sameValue(old, thread) ? old : thread);
+  }
+  const keep = (old: Thread[], list: Thread[]) => {
+    const mapped = list.map((thread) => kept.get(thread.key)!);
+    return old.length === mapped.length && mapped.every((thread, index) => thread === old[index]) ? old : mapped;
+  };
+  const sections = { ...next.sections };
+  for (const key of Object.keys(sections) as (keyof Sections)[]) sections[key] = keep(previous.sections[key], sections[key]);
+  const model = { ...next, threads: keep(previous.threads, next.threads), sections };
+  return sameValue(previous, model) ? previous : model;
+}
+
+/** Why an Active chat may settle by itself now, as the mark stored with it. Null leaves it. */
+export function autoSettleReason(thread: Thread, prefs: Preferences, now: number): string | null {
+  if (thread.lane !== "active" || thread.attention || thread.pendingInput || thread.error || isBusy(thread.agent)) return null;
+  const pr = thread.pullRequest;
+  const closed = pr !== null && (pr.isMerged || /^(merged|closed)$/i.test(pr.state));
+  const days = autoSettleDays(prefs.autoSettle);
+  const idle =
+    days !== null && thread.activityAt > 0 && now - thread.activityAt >= days * DAY_MS && !(prefs.keepWithPullRequest && pr && !closed);
+  const reasons = [closed && prefs.settleOnMerge ? `pr:${pr.url}` : null, idle ? `idle:${thread.activityAt}` : null];
+  const last = thread.agent.metadata?.[AUTO_KEY];
+  // Settled for this before and brought back by you: it stays.
+  if (reasons.includes(typeof last === "string" ? last : "")) return null;
+  return reasons.find((reason) => reason !== null) ?? null;
+}
+
 export function providerId(provider: string): string {
   const base = provider.split("/")[0]?.trim().toLowerCase() ?? "";
   if (base === "claude" || base === "claude-code") return "claude";
@@ -426,6 +603,7 @@ export function matchesSearch(thread: Thread, query: string): boolean {
     thread.branch ?? "",
     thread.directory,
     thread.agentId,
+    thread.group?.name ?? "",
     ...thread.labels,
   ]
     .join("\n")

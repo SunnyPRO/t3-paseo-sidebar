@@ -62,6 +62,27 @@ export function matchesPaseoTheme(
   );
 }
 
+/** `theme` with the tokens a T3 Code palette gives them, so everything resolves to that palette. */
+export function withPalette<T extends Pick<PluginTheme, "colors">>(theme: T, id: string): T {
+  const chosen = T3_THEMES.find((candidate) => candidate.id === id);
+  if (!chosen) return theme;
+  const light = isLightColor(theme.colors.surface0);
+  const p = light ? chosen.light : chosen.dark;
+  return {
+    ...theme,
+    colors: {
+      ...theme.colors,
+      surface0: p.canvas,
+      surface1: light ? p.surfaceRaised : p.canvas,
+      surface2: light ? p.secondary : p.muted,
+      border: p.border,
+      foreground: p.text,
+      foregroundMuted: p.mutedForeground,
+      accent: light ? p.accent : p.focus,
+    },
+  };
+}
+
 /**
  * Resolve the exact T3 Code palette behind the host theme. When a T3 theme is active this
  * recovers the full role set Paseo's PluginTheme omits (sidebar whites, warning/error roles,

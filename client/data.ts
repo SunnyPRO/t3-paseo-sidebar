@@ -1,3 +1,6 @@
+import { Platform } from "react-native";
+import { GROUP_KEY, NO_GROUP, optsOutOfGroup, type ThreadGroup } from "../shared/groups";
+import { ORDER_KEY, type OrderSection } from "../shared/order";
 import {
   getPaseoClient,
   useAgents,
@@ -6,35 +9,38 @@ import {
   useSettings,
 } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { focusManager, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { focusManager, useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   DEFAULT_PREFERENCES,
-  autoSettleDays,
   preferences as preferencesDefinition,
   type Preferences,
 } from "../shared/preferences";
 import {
-  DAY_MS,
+  AUTO_KEY,
   LEGACY_SETTLED_KEY,
   STATE_KEY,
   canPin,
   canSettle,
   canSnooze,
   formatWakeLong,
-  isBusy,
   makeSettledRecord,
   pinnedState,
   settledState,
   snoozedState,
   statePatch,
   unpinnedState,
+  turnSinceSettled,
   unsettledState,
   wokeState,
   type ThreadState,
 } from "../shared/state";
 import {
+  autoSettleReason,
   buildThreadModel,
+  keepDirectory,
+  keepThreads,
+  sameValue,
   type HostDirectory,
   type RawEntry,
   type RawAgent,
@@ -54,10 +60,8 @@ type AgentEntry = Awaited<ReturnType<PaseoClient["agents"]["list"]>>["entries"][
 type WorkspaceEntry = Awaited<ReturnType<PaseoClient["workspaces"]["list"]>>["entries"][number];
 
 export type DirectoryData = {
-  hosts: HostDirectory[];
-  failedHosts: string[];
-  observedAt: number;
-  truncated: boolean;
+  hosts: readonly HostDirectory[];
+  failedHosts: readonly string[];
 };
 
 type HostScope = { serverId: string; label: string };
@@ -113,7 +117,17 @@ function optionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
-function workspaceInfoOf(entry: WorkspaceEntry, hostId: string): WorkspaceInfo | null {
+/** Which projects have a picture, by project id. Paseo writes "automatic:none" for one without. */
+async function loadPictures(api: PaseoClient): Promise<ReadonlyMap<string, boolean>> {
+  const { projects } = await api.projects.list();
+  return new Map(
+    projects.flatMap(({ projectId, projectIconRevision: revision }) =>
+      revision ? [[projectId, !/^\w+:none\b/.test(revision)] as const] : [],
+    ),
+  );
+}
+
+function workspaceInfoOf(entry: WorkspaceEntry, hostId: string, pictures: ReadonlyMap<string, boolean> | null): WorkspaceInfo | null {
   const raw = asAgentRecord(entry);
   const id = typeof raw.id === "string" ? raw.id : null;
   if (!id) return null;
@@ -172,6 +186,7 @@ function workspaceInfoOf(entry: WorkspaceEntry, hostId: string): WorkspaceInfo |
   return {
     id,
     projectRef,
+    projectPicture: projectId ? (pictures?.get(projectId) ?? null) : null,
     name,
     title,
     directory,
@@ -195,21 +210,26 @@ function toRawEntry(entry: AgentEntry): RawEntry {
 
 async function loadHost(host: HostScope): Promise<HostDirectory> {
   const api = getPaseoClient(host.serverId);
-  const [agents, workspaces] = await Promise.all([loadAgents(api), loadWorkspaces(api).catch(() => null)]);
+  const [agents, workspaces, pictures] = await Promise.all([
+    loadAgents(api),
+    loadWorkspaces(api).catch(() => null),
+    // Only phone apps need it: in a browser a style rule sees whether Paseo drew a picture.
+    Platform.OS === "web" ? null : loadPictures(api).catch(() => null),
+  ]);
   const workspaceMap = new Map<string, WorkspaceInfo>();
   let activeWorkspaceIds: Set<string> | null = null;
   if (workspaces && !workspaces.truncated) {
     activeWorkspaceIds = new Set<string>();
     for (const entry of workspaces.entries) {
       if (isArchivedWorkspace(entry)) continue;
-      const info = workspaceInfoOf(entry, host.serverId);
+      const info = workspaceInfoOf(entry, host.serverId, pictures);
       if (!info) continue;
       workspaceMap.set(info.id, info);
       activeWorkspaceIds.add(info.id);
     }
   } else if (workspaces) {
     for (const entry of workspaces.entries) {
-      const info = workspaceInfoOf(entry, host.serverId);
+      const info = workspaceInfoOf(entry, host.serverId, pictures);
       if (info) workspaceMap.set(info.id, info);
     }
   }
@@ -346,40 +366,68 @@ function useOnlineHosts(): HostScope[] {
   );
 }
 
+const DIRECTORY_KEY = ["t3-sidebar", "directory"] as const;
+const directoryKey = (serverId: string) => [...DIRECTORY_KEY, serverId] as const;
+
+/** Keeps the first of equal values, so what depends on it is not computed again. */
+export function useKept<T>(value: T): T {
+  const kept = useRef(value);
+  if (!sameValue(kept.current, value)) kept.current = value;
+  return kept.current;
+}
+
+// The launcher badge and the sidebar show the same chats at the same time: one clock and one model.
+const clock = { now: Date.now(), listeners: new Set<() => void>() };
+const subscribeClock = (listener: () => void) => {
+  clock.listeners.add(listener);
+  return () => void clock.listeners.delete(listener);
+};
+/** Moves the clock on, once for everyone who waited since `seen`. */
+function tick(seen: number) {
+  if (clock.now !== seen) return;
+  clock.now = Date.now();
+  for (const listener of [...clock.listeners]) listener();
+}
+
+type ModelInput = Parameters<typeof buildThreadModel>[0];
+let latest: { input: ModelInput; model: ThreadModel } | null = null;
+function sharedModel(input: ModelInput): ThreadModel {
+  if (latest && sameValue(latest.input, input)) return latest.model;
+  const model = keepThreads(latest?.model ?? null, buildThreadModel(input));
+  latest = { input, model };
+  return model;
+}
+
 export type SidebarModel = {
   data: DirectoryData | undefined;
   model: ThreadModel | null;
   prefs: Preferences;
-  prefsReady: boolean;
   now: number;
   loading: boolean;
-  fetching: boolean;
   error: string | null;
   refetch: () => void;
 };
 
 export function useSidebarModel(): SidebarModel {
-  const onlineHosts = useOnlineHosts();
+  const onlineHosts = useKept(useOnlineHosts());
   const queryClient = useQueryClient();
-  const hostIds = onlineHosts.map((host) => host.serverId).join(",");
-  const queryKey = useMemo(() => ["t3-sidebar", "directory", hostIds], [hostIds]);
 
   useEffect(() => {
-    if (onlineHosts.length === 0) return;
-    const releases = onlineHosts.map((host) => {
+    const releases = onlineHosts.map(({ serverId }) => {
       let api: PaseoClient;
       try {
-        api = getPaseoClient(host.serverId);
+        api = getPaseoClient(serverId);
       } catch {
         return () => {};
       }
-      return retainShared(queryClient, `${queryKey.join("/")}/${host.serverId}`, () => {
-        const invalidate = () => {
-          if (focusManager.isFocused()) {
-            void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
-          }
-        };
-        const debounced = createDebouncedInvalidator(invalidate, REFRESH_DEBOUNCE_MS);
+      return retainShared(queryClient, serverId, () => {
+        const queryKey = directoryKey(serverId);
+        const debounced = createDebouncedInvalidator(() => {
+          if (!focusManager.isFocused()) return;
+          // A load that already runs may have read the host before this change.
+          if (queryClient.isFetching({ queryKey }) > 0) return debounced.invalidate();
+          void queryClient.invalidateQueries({ queryKey });
+        }, REFRESH_DEBOUNCE_MS);
         const stop = observeHost(api, debounced.invalidate);
         const backstop = setInterval(() => debounced.invalidate(), BACKSTOP_REFETCH_MS);
         return () => {
@@ -392,49 +440,31 @@ export function useSidebarModel(): SidebarModel {
     return () => {
       for (const release of releases) release();
     };
-    // Only the host set and query key matter; the clients are stable per host.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, queryClient, hostIds]);
+  }, [onlineHosts, queryClient]);
 
-  const query = useQuery<DirectoryData>({
-    queryKey,
-    staleTime: 20_000,
-    gcTime: 5 * 60_000,
-    placeholderData: (previous) => previous,
-    queryFn: async () => {
-      const observedAt = Date.now();
-      const settled = await Promise.all(
-        onlineHosts.map(async (host) => {
-          try {
-            return { host, directory: await loadHost(host) };
-          } catch (error) {
-            console.error(`[t3-sidebar] could not load ${host.label}`, error);
-            return { host, directory: null };
-          }
-        }),
-      );
-      const hosts: HostDirectory[] = [];
-      const failedHosts: string[] = [];
-      let truncated = false;
-      for (const part of settled) {
-        if (part.directory) {
-          hosts.push(part.directory);
-        } else {
-          failedHosts.push(part.host.label);
-        }
-      }
-      return { hosts, failedHosts, observedAt, truncated };
-    },
+  // One query per host: a change on one machine does not load the others again.
+  const results = useQueries({
+    queries: onlineHosts.map((host) => ({
+      queryKey: directoryKey(host.serverId),
+      staleTime: 20_000,
+      gcTime: 5 * 60_000,
+      retry: false,
+      queryFn: () => loadHost(host),
+      structuralSharing: (previous: unknown, next: unknown) =>
+        keepDirectory(previous as HostDirectory | undefined, next as HostDirectory),
+    })),
   });
+  const loading = results.some((result) => result.isPending);
+  const hosts = useKept(results.flatMap((result) => (result.data ? [result.data] : [])));
+  const failedHosts = useKept(onlineHosts.filter((_, index) => results[index]?.isError).map((host) => host.label));
+  const failure = results.find((result) => result.error)?.error;
+  const data = useMemo<DirectoryData | undefined>(
+    () => (hosts.length > 0 || !loading ? { hosts, failedHosts } : undefined),
+    [failedHosts, hosts, loading],
+  );
 
   const prefsState = useSettings(preferencesDefinition);
-  const prefsReady = prefsState.status === "ready";
-  const prefs: Preferences =
-    prefsState.status === "ready"
-      ? prefsState.values
-      : prefsState.status === "loading"
-        ? DEFAULT_PREFERENCES
-        : DEFAULT_PREFERENCES;
+  const prefs = useKept<Preferences>(prefsState.status === "ready" ? prefsState.values : DEFAULT_PREFERENCES);
 
   // Plugin snapshot gives the first-class parent links (including for agents whose
   // raw provider metadata has no parent field on older hosts).
@@ -444,13 +474,9 @@ export function useSidebarModel(): SidebarModel {
     [subagentRefs],
   );
 
-  const [now, setNow] = useState(() => Date.now());
-  const data = query.data;
+  const now = useSyncExternalStore(subscribeClock, () => clock.now, () => clock.now);
   const model = useMemo(
-    () =>
-      data
-        ? buildThreadModel({ hosts: data.hosts, preferences: prefs, now, subagentKeys })
-        : null,
+    () => (data ? sharedModel({ hosts: data.hosts, preferences: prefs, now, subagentKeys }) : null),
     [data, prefs, now, subagentKeys],
   );
 
@@ -458,9 +484,8 @@ export function useSidebarModel(): SidebarModel {
   // refresh relative ages and attention states periodically. Individual Working rows
   // animate their own one-second elapsed timer.
   const nextWake = useMemo(() => {
-    if (!model) return null;
     let earliest: number | null = null;
-    for (const thread of model.sections.snoozed) {
+    for (const thread of model?.sections.snoozed ?? []) {
       if (thread.snoozeUntil === null) continue;
       const at = Date.parse(thread.snoozeUntil);
       if (!Number.isFinite(at) || at <= now) continue;
@@ -470,24 +495,23 @@ export function useSidebarModel(): SidebarModel {
   }, [model, now]);
 
   useEffect(() => {
-    const untilWake = nextWake === null ? REALTIME_CLOCK_MS : Math.max(0, nextWake - now) + 60;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(REALTIME_CLOCK_MS, untilWake));
+    const untilWake = nextWake === null ? REALTIME_CLOCK_MS : Math.max(0, nextWake - Date.now()) + 60;
+    const timer = setTimeout(() => tick(now), Math.min(REALTIME_CLOCK_MS, untilWake));
     return () => clearTimeout(timer);
   }, [now, nextWake]);
 
-  const loading = query.isPending && !query.data;
-  const error = query.isError ? (query.error instanceof Error ? query.error.message : String(query.error)) : null;
-  const refetch = useCallback(() => void query.refetch(), [query]);
+  const refetch = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: DIRECTORY_KEY }),
+    [queryClient],
+  );
 
   return {
     data,
     model,
     prefs,
-    prefsReady,
     now,
     loading,
-    fetching: query.isFetching,
-    error,
+    error: failure && hosts.length === 0 ? (failure instanceof Error ? failure.message : String(failure)) : null,
     refetch,
   };
 }
@@ -498,8 +522,7 @@ export function useSidebarModel(): SidebarModel {
 
 type MetadataValues = Record<string, unknown>;
 type UndoEntry = {
-  thread: Thread;
-  previousPatch: MetadataValues;
+  changes: readonly { thread: Thread; previousPatch: MetadataValues }[];
   label: string;
 };
 
@@ -508,36 +531,33 @@ function patchEntryInCache(
   thread: Pick<Thread, "serverId" | "agentId">,
   patch: MetadataValues,
 ) {
-  queryClient.setQueriesData({ queryKey: ["t3-sidebar", "directory"] }, (old: unknown) => {
-    if (!old || typeof old !== "object") return old;
-    const data = old as DirectoryData;
-    let changed = false;
-    const hosts = data.hosts.map((host) => {
-      if (host.serverId !== thread.serverId) return host;
-      const entries = host.entries.map((entry) => {
-        if (entry.agent.id !== thread.agentId) return entry;
-        changed = true;
-        const metadata: Record<string, unknown> = { ...(entry.agent.metadata ?? {}) };
-        for (const [key, value] of Object.entries(patch)) {
-          if (value === null || value === undefined) delete metadata[key];
-          else metadata[key] = value;
-        }
-        return {
-          ...entry,
-          agent: { ...entry.agent, metadata },
-        };
-      });
-      return { ...host, entries };
+  queryClient.setQueryData<HostDirectory>(directoryKey(thread.serverId), (host) => {
+    if (!host) return host;
+    const entries = host.entries.map((entry) => {
+      if (entry.agent.id !== thread.agentId) return entry;
+      const metadata: Record<string, unknown> = { ...(entry.agent.metadata ?? {}) };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null || value === undefined) delete metadata[key];
+        else metadata[key] = value;
+      }
+      return { ...entry, agent: { ...entry.agent, metadata } };
     });
-    return changed ? { ...data, hosts } : old;
+    return { ...host, entries };
   });
 }
 
-function restorePatchOf(thread: Thread): MetadataValues {
+/** Undoes only the keys `patch` writes, so undoing a settle leaves a later regroup alone. */
+function restorePatchOf(thread: Thread, written: MetadataValues): MetadataValues {
+  // The stored value, not `thread.group`: that one can come from the chat that opened this one.
+  const group: MetadataValues = {};
+  for (const key of [GROUP_KEY, ORDER_KEY, AUTO_KEY]) {
+    if (key in written) group[key] = thread.agent.metadata?.[key] ?? null;
+  }
+  if (!(STATE_KEY in written)) return group;
   const previousState: ThreadState = thread.legacy ? { v: 1 } : thread.state;
   const patch = statePatch(previousState);
   if (thread.legacy) patch[LEGACY_SETTLED_KEY] = true;
-  return patch;
+  return { ...patch, ...group };
 }
 
 function metadataArg(patch: MetadataValues) {
@@ -545,7 +565,28 @@ function metadataArg(patch: MetadataValues) {
   return patch as never;
 }
 
+/** What a drop writes to one chat. Left-out fields stay as they are. */
+export type ThreadMove = {
+  thread: Thread;
+  /** `pinned` pins, `active` brings back to the inbox and unpins. */
+  to?: OrderSection;
+  group?: ThreadGroup | null;
+  place?: { section: OrderSection; rank: number };
+};
+
+/** A chat taken out of the group of the chat that opened it must not be grouped again. */
+function groupValue(thread: Thread, group: ThreadGroup | null): unknown {
+  if (group) return { id: group.id, name: group.name };
+  const automatic =
+    thread.opened ||
+    optsOutOfGroup(thread.agent.metadata) ||
+    Boolean(thread.agent.labels?.["paseo.parent-agent-id"]);
+  return automatic ? NO_GROUP : null;
+}
+
 export type ThreadActions = {
+  /** Applies a drop as one step. Without a label it is a plain reorder and offers no undo. */
+  move: (moves: readonly ThreadMove[], label: string | null) => Promise<void>;
   settle: (thread: Thread) => Promise<void>;
   restore: (thread: Thread) => Promise<void>;
   snooze: (thread: Thread, until: number | null) => Promise<void>;
@@ -554,10 +595,18 @@ export type ThreadActions = {
   unpin: (thread: Thread) => Promise<void>;
   archiveChat: (thread: Thread) => Promise<void>;
   migrateLegacy: (thread: Thread) => Promise<void>;
-  settleSilently: (thread: Thread) => Promise<boolean>;
+  settleSilently: (thread: Thread, reason: string) => Promise<boolean>;
+  reopenSilently: (thread: Thread) => Promise<void>;
   renameWorkspace: (thread: Thread, title: string) => Promise<void>;
   setWorkspaceLabel: (thread: Thread, name: string, assigned: boolean) => Promise<void>;
   archiveWorkspace: (thread: Thread) => Promise<void>;
+  setGroup: (threads: readonly Thread[], group: ThreadGroup | null, label: string) => Promise<void>;
+  settleAll: (threads: readonly Thread[], name: string) => Promise<void>;
+  restoreAll: (threads: readonly Thread[], name: string) => Promise<void>;
+  snoozeAll: (threads: readonly Thread[], until: number | null, name: string) => Promise<void>;
+  wakeAll: (threads: readonly Thread[], name: string) => Promise<void>;
+  pinAll: (threads: readonly Thread[], name: string) => Promise<void>;
+  unpinAll: (threads: readonly Thread[], name: string) => Promise<void>;
   undo: UndoEntry | null;
   undoNow: () => Promise<void>;
   dismissUndo: () => void;
@@ -587,12 +636,10 @@ export function useThreadActions(): ThreadActions {
     }, 8000);
   }, []);
 
-  const refreshDirectory = useCallback(() => {
-    void queryClient.invalidateQueries(
-      { queryKey: ["t3-sidebar", "directory"] },
-      { cancelRefetch: false },
-    );
-  }, [queryClient]);
+  const refreshDirectory = useCallback(
+    (thread: Thread) => void queryClient.invalidateQueries({ queryKey: directoryKey(thread.serverId) }),
+    [queryClient],
+  );
 
   const writeMetadataPatch = useCallback(
     async (thread: Thread, patch: MetadataValues): Promise<boolean> => {
@@ -601,12 +648,12 @@ export function useThreadActions(): ThreadActions {
       patchEntryInCache(queryClient, thread, patch);
       try {
         await paseo.agents.ref(thread.ref).setMetadata(metadataArg(patch));
-        refreshDirectory();
+        refreshDirectory(thread);
         return true;
       } catch (error) {
-        const previous = restorePatchOf(thread);
+        const previous = restorePatchOf(thread, patch);
         patchEntryInCache(queryClient, thread, previous);
-        refreshDirectory();
+        refreshDirectory(thread);
         toast.error(
           `Could not update “${thread.title}”: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -620,16 +667,75 @@ export function useThreadActions(): ThreadActions {
 
   const writeState = useCallback(
     async (thread: Thread, next: ThreadState, label: string): Promise<boolean> => {
-      const previousPatch = restorePatchOf(thread);
-      const ok = await writeMetadataPatch(thread, statePatch(next));
+      const patch = statePatch(next);
+      const ok = await writeMetadataPatch(thread, patch);
       if (ok) {
-        setUndo({ thread, previousPatch, label });
+        setUndo({ changes: [{ thread, previousPatch: restorePatchOf(thread, patch) }], label });
         scheduleUndoClear();
       }
       return ok;
     },
     [scheduleUndoClear, writeMetadataPatch],
   );
+
+  /** Writes one change to several chats as a single undoable step. */
+  const writeAll = useCallback(
+    async (threads: readonly Thread[], patchOf: (thread: Thread) => MetadataValues, label: string | null) => {
+      const results = await Promise.all(
+        threads.map(async (thread) => {
+          const patch = patchOf(thread);
+          const ok = await writeMetadataPatch(thread, patch);
+          return ok ? [{ thread, previousPatch: restorePatchOf(thread, patch) }] : [];
+        }),
+      );
+      const changes = results.flat();
+      if (changes.length === 0 || label === null) return;
+      setUndo({ changes, label });
+      scheduleUndoClear();
+    },
+    [scheduleUndoClear, writeMetadataPatch],
+  );
+
+  const groupActions = useMemo(() => {
+    const base = (thread: Thread): ThreadState => (thread.legacy ? { v: 1 } : thread.state);
+    const at = () => new Date().toISOString();
+    return {
+      setGroup: (threads: readonly Thread[], group: ThreadGroup | null, label: string) =>
+        writeAll(threads, (t) => ({ [GROUP_KEY]: groupValue(t, group) }), label),
+      move: (moves: readonly ThreadMove[], label: string | null) => {
+        const byKey = new Map(moves.map((move) => [move.thread.key, move]));
+        const now = Date.now();
+        return writeAll(
+          moves.map((move) => move.thread),
+          (t) => {
+            const { to, group, place } = byKey.get(t.key)!;
+            return {
+              ...(to ? statePatch(to === "pinned" ? pinnedState(new Date(now).toISOString()) : { v: 1 }) : {}),
+              ...(group !== undefined ? { [GROUP_KEY]: groupValue(t, group) } : {}),
+              ...(place ? { [ORDER_KEY]: { ...place, at: now } } : {}),
+            };
+          },
+          label,
+        );
+      },
+      settleAll: (threads: readonly Thread[], name: string) =>
+        writeAll(threads, (t) => statePatch(settledState(t.agent, at())), `Settled ${name}`),
+      restoreAll: (threads: readonly Thread[], name: string) =>
+        writeAll(threads, (t) => statePatch(unsettledState(base(t))), `Reopened ${name}`),
+      snoozeAll: (threads: readonly Thread[], until: number | null, name: string) =>
+        writeAll(
+          threads,
+          (t) => statePatch(snoozedState(base(t), t.agent, at(), until === null ? null : new Date(until).toISOString())),
+          `Snoozed ${name}`,
+        ),
+      wakeAll: (threads: readonly Thread[], name: string) =>
+        writeAll(threads, (t) => statePatch(wokeState(base(t))), `Woke ${name}`),
+      pinAll: (threads: readonly Thread[], name: string) =>
+        writeAll(threads, () => statePatch(pinnedState(at())), `Pinned ${name}`),
+      unpinAll: (threads: readonly Thread[], name: string) =>
+        writeAll(threads, (t) => statePatch(unpinnedState(base(t))), `Unpinned ${name}`),
+    };
+  }, [writeAll]);
 
   const showBlocked = useCallback(
     (reason: string) => {
@@ -652,19 +758,31 @@ export function useThreadActions(): ThreadActions {
   );
 
   const settleSilently = useCallback(
-    async (thread: Thread): Promise<boolean> => {
-      if (autoAttempted.current.has(thread.key)) return false;
+    async (thread: Thread, reason: string): Promise<boolean> => {
+      const attempt = `${thread.key} ${reason}`;
+      if (autoAttempted.current.has(attempt)) return false;
       const check = canSettle(thread.agent);
       if (!check.ok) return false;
-      autoAttempted.current.add(thread.key);
+      autoAttempted.current.add(attempt);
       const ok = await writeMetadataPatch(
         thread,
-        statePatch(settledState(thread.agent, new Date().toISOString())),
+        { ...statePatch(settledState(thread.agent, new Date().toISOString())), [AUTO_KEY]: reason },
       );
-      if (!ok) autoAttempted.current.delete(thread.key);
+      if (!ok) autoAttempted.current.delete(attempt);
       return ok;
     },
     [queryClient, writeMetadataPatch],
+  );
+
+  /** A new turn brought it back. Written down, because reading the answer clears the only trace of that turn. */
+  const reopenSilently = useCallback(
+    async (thread: Thread): Promise<void> => {
+      const attempt = `${thread.key} reopen:${thread.state.settled?.at}`;
+      if (thread.legacy || autoAttempted.current.has(attempt)) return;
+      autoAttempted.current.add(attempt);
+      if (!(await writeMetadataPatch(thread, statePatch(unsettledState(thread.state))))) autoAttempted.current.delete(attempt);
+    },
+    [writeMetadataPatch],
   );
 
   const restore = useCallback(
@@ -724,9 +842,9 @@ export function useThreadActions(): ThreadActions {
       patchEntryInCache(queryClient, thread, statePatch(next));
       try {
         await paseo.agents.ref(thread.ref).setMetadata(metadataArg(statePatch(next)));
-        refreshDirectory();
+        refreshDirectory(thread);
       } catch (error) {
-        patchEntryInCache(queryClient, thread, restorePatchOf(thread));
+        patchEntryInCache(queryClient, thread, restorePatchOf(thread, statePatch(next)));
         migrating.current.delete(thread.key);
         console.error("[t3-sidebar] legacy settlement migration failed", error);
       }
@@ -739,7 +857,9 @@ export function useThreadActions(): ThreadActions {
     if (!entry) return;
     setUndo(null);
     if (undoTimer.current) clearTimeout(undoTimer.current);
-    await writeMetadataPatch(entry.thread, entry.previousPatch);
+    await Promise.all(
+      entry.changes.map((change) => writeMetadataPatch(change.thread, change.previousPatch)),
+    );
   }, [undo, writeMetadataPatch]);
 
   const dismissUndo = useCallback(() => {
@@ -754,7 +874,7 @@ export function useThreadActions(): ThreadActions {
     async (thread: Thread) => {
       try {
         await paseo.agents.ref(thread.ref).archive();
-        refreshDirectory();
+        refreshDirectory(thread);
       } catch (error) {
         toast.error(
           `Could not archive chat: ${error instanceof Error ? error.message : String(error)}`,
@@ -770,7 +890,7 @@ export function useThreadActions(): ThreadActions {
       if (!thread.workspaceRef) return;
       try {
         await paseo.workspaces.ref(thread.workspaceRef).setTitle(title);
-        refreshDirectory();
+        refreshDirectory(thread);
       } catch (error) {
         toast.error(
           `Could not rename workspace: ${error instanceof Error ? error.message : String(error)}`,
@@ -786,7 +906,7 @@ export function useThreadActions(): ThreadActions {
       if (!thread.workspaceRef) return;
       try {
         await paseo.workspaces.ref(thread.workspaceRef).setLabel(name, { assigned });
-        refreshDirectory();
+        refreshDirectory(thread);
       } catch (error) {
         toast.error(
           `Could not update labels: ${error instanceof Error ? error.message : String(error)}`,
@@ -809,7 +929,7 @@ export function useThreadActions(): ThreadActions {
               : "This workspace could not be archived.";
           throw new Error(error);
         }
-        refreshDirectory();
+        refreshDirectory(thread);
       } catch (error) {
         toast.error(
           `Could not archive workspace: ${error instanceof Error ? error.message : String(error)}`,
@@ -831,9 +951,11 @@ export function useThreadActions(): ThreadActions {
       archiveChat,
       migrateLegacy,
       settleSilently,
+      reopenSilently,
       renameWorkspace,
       setWorkspaceLabel,
       archiveWorkspace,
+      ...groupActions,
       undo,
       undoNow,
       dismissUndo,
@@ -848,9 +970,11 @@ export function useThreadActions(): ThreadActions {
       archiveChat,
       migrateLegacy,
       settleSilently,
+      reopenSilently,
       renameWorkspace,
       setWorkspaceLabel,
       archiveWorkspace,
+      groupActions,
       undo,
       undoNow,
       dismissUndo,
@@ -858,17 +982,19 @@ export function useThreadActions(): ThreadActions {
   );
 }
 
-/** Apply opt-in idle auto-settle once per chat while this sidebar is mounted. */
+/** Settles what the auto-settle settings ask for while this sidebar is open. */
 export function useAutoSettle(model: ThreadModel | null, prefs: Preferences, actions: ThreadActions, now: number) {
-  const days = autoSettleDays(prefs.autoSettle);
+  const { settleSilently, reopenSilently } = actions;
   useEffect(() => {
-    if (!days || !model) return;
-    const threshold = days * DAY_MS;
-    for (const thread of model.sections.active) {
-      if (thread.attention || thread.pendingInput || thread.error) continue;
-      if (isBusy(thread.agent)) continue;
-      if (thread.activityAt <= 0 || now - thread.activityAt < threshold) continue;
-      void actions.settleSilently(thread);
+    for (const thread of model?.threads ?? []) {
+      const { settled } = thread.state;
+      if (settled && thread.lane !== "settled" && thread.lane !== "snoozed" && turnSinceSettled(settled, thread.agent)) void reopenSilently(thread);
     }
-  }, [actions, days, model, now]);
+  }, [model, reopenSilently]);
+  useEffect(() => {
+    for (const thread of model?.sections.active ?? []) {
+      const reason = autoSettleReason(thread, prefs, now);
+      if (reason) void settleSilently(thread, reason);
+    }
+  }, [model, now, prefs, settleSilently]);
 }

@@ -1,9 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Platform, Pressable, Text, View } from "react-native";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Platform, Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import { Icon, ProjectIcon, ProviderIcon } from "@getpaseo/plugin/client/ui";
-import { formatElapsed, formatRelative, formatWakeShort } from "../shared/state";
+import { canSettle, formatElapsed, formatRelative, formatWakeShort } from "../shared/state";
+import { projectColor, projectMonogram } from "../shared/project-identity";
 import { providerId, type PullRequestInfo, type Thread } from "./model";
-import { withAlpha, type UI } from "./ui";
+import { StateFlash, type Flash, type FlashMotion } from "./flash";
+import { machineIcon } from "../shared/machine";
+import { statusIcons, type StatusIcon } from "./status-icons";
+import { DragBox, TouchDragContext, type Swipe } from "./touch-drag";
+import { webTitle, withAlpha, type UI } from "./ui";
+import type { Preferences } from "../shared/preferences";
 
 function formatCount(value: number): string {
   if (value < 1000) return String(value);
@@ -20,25 +26,118 @@ function normalizedName(value: string): string {
 }
 
 /** Project name on the card's top line, as T3 Code shows it. */
-function projectLineOf(thread: Thread, multiHost: boolean): string {
+export function projectLineOf(thread: Thread): string {
   const project = thread.projectName?.trim();
   const workspace = thread.workspaceName?.trim();
   const title = thread.title.trim();
-  const primary =
+  return (
     project ||
     (workspace && normalizedName(workspace) !== normalizedName(title) ? workspace : null) ||
     workspace ||
-    "No project";
-  return multiHost ? `${thread.hostLabel} · ${primary}` : primary;
+    "No project"
+  );
 }
 
-function prColor(pr: PullRequestInfo, ui: UI): string {
+/** T3 Code's own logo colors; every other mark is black or white. */
+export function providerColor(provider: string, ui: UI): string {
+  if (provider === "claude") return "#d97757";
+  if (provider === "antigravity") return "#5b87bf";
+  return ui.light ? "#000000" : "#ffffff";
+}
+
+/**
+ * The project's own icon, or T3 Code's tinted two-letter monogram. Paseo's ProjectIcon draws a
+ * solid tile when a project has no image, so on web a style rule in web.ts shows whichever of the
+ * two applies, and phone apps ask the host.
+ */
+export function ProjectMark({ thread, name, ui, gray = false }: { thread: Thread; name: string; ui: UI; gray?: boolean }) {
+  const web = Platform.OS === "web";
+  // Browsers gray it with a style rule, pictures too.
+  const color = gray && !web ? ui.p.sidebarForeground : projectColor(name, ui.light ? "light" : "dark");
+  const monogram = (
+    <View
+      testID="t3-sidebar-monogram"
+      style={{
+        width: 16,
+        height: 16,
+        borderRadius: 4,
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+        backgroundColor: withAlpha(color, 0.14),
+      }}
+    >
+      <Text
+        numberOfLines={1}
+        style={{
+          color,
+          fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+          fontSize: 8.25,
+          lineHeight: 16,
+          fontWeight: "700",
+        }}
+      >
+        {projectMonogram(name)}
+      </Text>
+    </View>
+  );
+  if (!thread.projectRef || (!web && thread.projectPicture === false)) return monogram;
+  const icon = <ProjectIcon project={thread.projectRef} size={16} displayName={name} />;
+  if (!web) return icon;
+  return (
+    <View testID="t3-sidebar-project-mark" style={{ width: 16, height: 16 }}>
+      {monogram}
+      <View testID="t3-sidebar-project-image" style={{ position: "absolute", top: 0, left: 0 }}>
+        {icon}
+      </View>
+    </View>
+  );
+}
+
+/** T3 Code's shouldRecedeThreadListRow: busy rows and read rows step back. */
+function recedes(thread: Thread): boolean {
+  if (thread.pendingInput === "question") return false;
+  if (thread.pendingInput === "approval") return !thread.finished;
+  if (thread.error) return false;
+  if (thread.working || thread.lane === "working") return true;
+  return !thread.finished && !thread.attention;
+}
+
+/** T3 Code's pull request states: each has its own icon and color. */
+function pullRequestLook(pr: PullRequestInfo, ui: UI): { icon: string; color: string; label: string } {
   const { p } = ui;
-  if (pr.state.toLowerCase() === "merged" || pr.isMerged) return "#a78bfa";
-  if (pr.state.toLowerCase() === "closed" || pr.checksStatus === "failure") return p.errorForeground;
-  if (pr.checksStatus === "success") return p.successForeground;
-  if (pr.isDraft) return p.secondaryLabel;
-  return p.infoForeground;
+  const state = pr.state.toLowerCase();
+  if (state === "merged" || pr.isMerged) {
+    return { icon: "GitMerge", color: ui.light ? "#7c3aed" : "#c4b5fd", label: "merged" };
+  }
+  if (state === "closed") return { icon: "GitPullRequestClosed", color: p.errorForeground, label: "closed" };
+  if (pr.isDraft) return { icon: "GitPullRequestDraft", color: p.secondaryLabel, label: "draft" };
+  return { icon: "GitPullRequestArrow", color: p.successForeground, label: "open" };
+}
+
+function PullRequestBadge({ pr, ui }: { pr: PullRequestInfo; ui: UI }) {
+  const look = pullRequestLook(pr, ui);
+  return (
+    <View
+      testID="t3-sidebar-pr"
+      accessibilityLabel={`Pull request ${pr.number ?? ""} ${look.label}`}
+      style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
+    >
+      <Icon name={look.icon} size={12} color={look.color} />
+      <Text
+        numberOfLines={1}
+        style={{
+          color: look.color,
+          fontSize: ui.font.small,
+          lineHeight: 16,
+          fontWeight: "500",
+          fontVariant: ["tabular-nums"],
+        }}
+      >
+        {pr.number ?? "PR"}
+      </Text>
+    </View>
+  );
 }
 
 /** Port of T3 Code's `status-pulse` keyframes: bright hold, step down to 0.5, then back. */
@@ -81,24 +180,59 @@ function workingStart(thread: Thread): number {
   return thread.activityAt;
 }
 
-function WorkingTimer({ thread, ui, label }: { thread: Thread; ui: UI; label: string }) {
+function WorkingTimer({
+  thread,
+  ui,
+  label,
+  iconOnly,
+  repliedAt,
+}: {
+  thread: Thread;
+  ui: UI;
+  label: string;
+  iconOnly?: boolean;
+  repliedAt: number | null;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const opacity = useStatusPulse(true);
+  const opacity = useStatusPulse(label !== "Waiting");
   const elapsed = formatElapsed(workingStart(thread), now);
-  const color = ui.p.infoForeground;
+  const color = label === "Waiting" ? ui.p.secondaryLabel : ui.p.infoForeground;
+  const mark = (
+    <Animated.View style={{ opacity }}>
+      <Icon
+        name={label === "Waiting" ? statusIcons(ui.p.sidebar).waiting : statusIcons(ui.p.sidebar).working}
+        size={14}
+        color={color}
+      />
+    </Animated.View>
+  );
+  if (repliedAt !== null) {
+    // An answer you have not seen is the news; the turning icon still says it is working.
+    return (
+      <View
+        testID="t3-sidebar-replied"
+        {...webTitle(`Replied ${formatElapsed(repliedAt, now)} ago, still ${label.toLowerCase()}`)}
+        style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}
+      >
+        <StatusLabel
+          icon={statusIcons(ui.p.sidebar).replied}
+          label={`Replied ${formatElapsed(repliedAt, now).split(" ")[0]} ago`}
+          color={ui.p.successForeground}
+          ui={ui}
+          iconOnly={iconOnly}
+        />
+        {mark}
+      </View>
+    );
+  }
+  if (iconOnly) return mark;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
-      <Animated.View style={{ opacity }}>
-        <Icon
-          name={label === "Waiting" ? "CircleDotDashed" : "CircleDashed"}
-          size={14}
-          color={color}
-        />
-      </Animated.View>
+      {mark}
       <Text
         numberOfLines={1}
         style={{
@@ -134,17 +268,24 @@ function StatusLabel({
   label,
   color,
   ui,
-  trailing,
+  iconOnly,
 }: {
-  icon: string;
+  icon: StatusIcon;
   label: string;
   color: string;
   ui: UI;
-  trailing?: string;
+  iconOnly?: boolean;
 }) {
+  const mark =
+    typeof icon === "string" ? (
+      <Icon name={icon} size={14} color={color} />
+    ) : (
+      <Icon icon={icon} size={14} color={color} />
+    );
+  if (iconOnly) return mark;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
-      <Icon name={icon} size={14} color={color} />
+      {mark}
       <Text
         numberOfLines={1}
         style={{
@@ -157,19 +298,6 @@ function StatusLabel({
       >
         {label}
       </Text>
-      {trailing ? (
-        <Text
-          numberOfLines={1}
-          style={{
-            color,
-            fontSize: ui.font.small,
-            lineHeight: ui.line.small,
-            fontVariant: ["tabular-nums"],
-          }}
-        >
-          {trailing}
-        </Text>
-      ) : null}
     </View>
   );
 }
@@ -179,12 +307,18 @@ function StatusTrailing({
   thread,
   ui,
   now,
-  variant,
+  nested,
+  iconOnly,
+  repliedAt,
 }: {
+  repliedAt: number | null;
   thread: Thread;
   ui: UI;
   now: number;
-  variant: "card" | "slim";
+  /** Rows in a group show no time. */
+  nested: boolean;
+  /** Rows of one or two lines have no room for the status in words. */
+  iconOnly: boolean;
 }) {
   const { p } = ui;
   const muted = p.secondaryLabel;
@@ -220,15 +354,15 @@ function StatusTrailing({
       </View>
     );
   }
-  if (thread.lane === "settled") return relative;
+  if (thread.lane === "settled") return nested ? null : relative;
   if (thread.pendingInput === "approval") {
-    return <StatusLabel icon="ShieldAlert" label="Approval" color={p.warningForeground} ui={ui} />;
+    return <StatusLabel icon={statusIcons(ui.p.sidebar).approval} label="Approval" color={p.warningForeground} ui={ui} iconOnly={iconOnly} />;
   }
   if (thread.pendingInput === "question") {
-    return <StatusLabel icon="CircleHelp" label="Input" color={p.indigo} ui={ui} />;
+    return <StatusLabel icon={statusIcons(ui.p.sidebar).input} label="Input" color={p.indigo} ui={ui} iconOnly={iconOnly} />;
   }
   if (thread.error) {
-    return <StatusLabel icon="CircleAlert" label="Failed" color={p.errorForeground} ui={ui} />;
+    return <StatusLabel icon={statusIcons(ui.p.sidebar).failed} label="Failed" color={p.errorForeground} ui={ui} iconOnly={iconOnly} />;
   }
   if (thread.working || thread.lane === "working") {
     return (
@@ -236,41 +370,29 @@ function StatusTrailing({
         thread={thread}
         ui={ui}
         label={thread.waiting ? "Waiting" : "Working"}
+        iconOnly={iconOnly}
+        repliedAt={repliedAt}
       />
     );
   }
   if (thread.finished) {
-    return <StatusLabel icon="CircleCheck" label="Done" color={p.successForeground} ui={ui} />;
+    return <StatusLabel icon={statusIcons(ui.p.sidebar).done} label="Done" color={p.successForeground} ui={ui} iconOnly={iconOnly} />;
   }
   if (thread.attention) {
-    return <StatusLabel icon="UserRound" label="Needs you" color={p.indigo} ui={ui} />;
+    return <StatusLabel icon={statusIcons(ui.p.sidebar).needsYou} label="Needs you" color={p.indigo} ui={ui} iconOnly={iconOnly} />;
   }
-  if (variant === "slim") {
-    return (
-      <Text
-        numberOfLines={1}
-        style={{
-          color: muted,
-          fontSize: ui.font.small,
-          lineHeight: ui.line.small,
-          fontVariant: ["tabular-nums"],
-        }}
-      >
-        {formatRelative(new Date(thread.activityAt).toISOString(), now)}
-      </Text>
-    );
-  }
-  return relative;
+  return nested ? null : relative;
 }
 
-function accessibilityStatus(thread: Thread, now: number): string {
+export function accessibilityStatus(thread: Thread, now: number, repliedAt: number | null): string {
   if (thread.lane === "snoozed") return `Snoozed ${formatWakeShort(thread.snoozeUntil, now)}`;
   if (thread.lane === "settled") return "Settled";
   if (thread.pendingInput === "question") return "Needs input";
   if (thread.pendingInput === "approval") return "Approval requested";
   if (thread.error) return "Error";
   if (thread.working || thread.lane === "working") {
-    return thread.waiting ? "Waiting on background work" : "Working";
+    const status = thread.waiting ? "Waiting on background work" : "Working";
+    return repliedAt === null ? status : `Replied ${formatElapsed(repliedAt, now)} ago, still going. ${status}`;
   }
   if (thread.finished) return "Done, unread";
   if (thread.attention) return "Needs you";
@@ -342,54 +464,120 @@ function RowAction({
   );
 }
 
+/** T3 Code's pin: shows the chat is pinned, and unpins it. Stronger here than the project name. */
+function PinMark({ ui, title, onPress }: { ui: UI; title: string; onPress: () => void }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <Pressable
+      testID="t3-sidebar-pin"
+      accessibilityRole="button"
+      accessibilityLabel={`Pinned. Unpin ${title}`}
+      hitSlop={6}
+      onHoverIn={() => setHover(true)}
+      onHoverOut={() => setHover(false)}
+      onPress={(event) => {
+        event?.stopPropagation?.();
+        onPress();
+      }}
+    >
+      {/* The icon changes on hover. Were it the click target, a quick click would be lost. */}
+      <View pointerEvents="none">
+        <Icon name={hover ? "PinOff" : "Pin"} size={13} color={ui.p.sidebarForeground} />
+      </View>
+    </Pressable>
+  );
+}
+
 export type ThreadRowCallbacks = {
-  openThread: (thread: Thread) => void;
+  openThread: (thread: Thread, event?: GestureResponderEvent) => void;
+  /** The mouse rests on a row, or left it. */
+  inspect: (thread: Thread, row: View | null) => void;
   openMenu: (thread: Thread, position?: { x: number; y: number }) => void;
   settle: (thread: Thread) => void;
   restore: (thread: Thread) => void;
   openSnooze: (thread: Thread) => void;
   wake: (thread: Thread) => void;
+  unpin: (thread: Thread) => void;
 };
 
 export type ThreadRowProps = {
+  flash?: Flash | null;
+  motion?: FlashMotion;
+  /** When a chat that is still working gave an answer you have not opened. */
+  repliedAt?: number | null;
+  /** Part of a selection of several chats. */
+  marked?: boolean;
   thread: Thread;
   selected: boolean;
-  multiHost: boolean;
-  showBranch: boolean;
+  /** Which fields to show. */
+  show: Preferences;
   now: number;
   ui: UI;
   /** Cards for Pinned/Active/Working; slim rows for the Snoozed and Settled shelves. */
   variant?: "card" | "slim";
+  /** Sits under a group heading: indented, with the machine and branch on a second line. */
+  nested?: boolean;
+  /** Ends the group's connector rail. */
+  last?: boolean;
+  /** The group holds the open chat, so its rail is stronger. */
+  groupActive?: boolean;
+  /** Can be picked up and moved. */
+  draggable?: boolean;
   callbacks: ThreadRowCallbacks;
 };
+
+/** A row draws again when something it shows changed; the clock alone counts only if its text did. */
+function sameRow(before: ThreadRowProps, after: ThreadRowProps): boolean {
+  for (const key of Object.keys({ ...before, ...after }) as (keyof ThreadRowProps)[]) {
+    if (key !== "now" && before[key] !== after[key]) return false;
+  }
+  const text = ({ thread, now, repliedAt = null }: ThreadRowProps) => accessibilityStatus(thread, now, repliedAt);
+  return before.now === after.now || text(before) === text(after);
+}
 
 export const ThreadRow = memo(function ThreadRow({
   thread,
   selected,
-  multiHost,
-  showBranch,
+  show,
   now,
   ui,
   variant = "card",
+  nested = false,
+  last = false,
+  groupActive = false,
+  draggable = false,
+  flash = null,
+  motion = "pulse",
+  repliedAt = null,
+  marked = false,
   callbacks,
 }: ThreadRowProps) {
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const rowRef = useRef<View | null>(null);
+  const touch = useContext(TouchDragContext);
   const { p } = ui;
 
+  // The shelves and groups are never taller than T3 Code draws them.
+  const lines = nested ? (show.rowSize === "one" ? 1 : 2) : variant === "slim" || show.rowSize === "one" ? 1 : show.rowSize === "two" ? 2 : 3;
   const resolvedNow = thread.working || thread.lane === "working" ? Date.now() : now;
-  const projectLine = useMemo(() => projectLineOf(thread, multiHost), [thread, multiHost]);
+  const projectLine = useMemo(() => projectLineOf(thread), [thread]);
   const settled = thread.lane === "settled";
   const snoozed = thread.lane === "snoozed";
-  const receded = (settled || snoozed) && !hover && !focused && !selected;
-  const showQuick = !ui.compact && (hover || focused);
   const pinned = thread.lane === "pinned";
+  const receded = !selected && !marked && (settled || snoozed || (recedes(thread) && !(thread.working && repliedAt !== null)));
+  const lit = hover || focused;
+  // A pinned chat was put there on purpose, so it never fades out, also while it works.
+  const busy = receded && !pinned && !settled && !snoozed && (thread.working || thread.lane === "working");
+  const titleColor = receded && !lit ? withAlpha(p.sidebarForeground, 0.75) : p.sidebarForeground;
+  const showQuick = !ui.compact && (hover || focused);
 
   const openMenuAtPointer = useCallback(
     (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      // Holding a finger on a row is the touch drag's, which opens the menu itself.
+      if ((event as PointerEvent).pointerType === "touch") return;
       callbacks.openMenu(thread, { x: event.clientX, y: event.clientY });
     },
     [callbacks, thread],
@@ -405,13 +593,20 @@ export const ThreadRow = memo(function ThreadRow({
     return () => node.removeEventListener?.("contextmenu", openMenuAtPointer);
   }, [openMenuAtPointer]);
 
+  // With a mouse, holding still is the start of a drag; the menu is on the right button.
+  const longPress = Platform.OS === "web" && !ui.compact ? undefined : (event: GestureResponderEvent) => {
+    const menu = () => callbacks.openMenu(thread);
+    if (touch) touch.press(thread.key, event, menu);
+    else menu();
+  };
+
   const primaryAction = settled
     ? { icon: "Undo2", text: undefined as string | undefined, label: `Restore ${thread.title}`, run: () => callbacks.restore(thread) }
     : snoozed
       ? { icon: "AlarmClockOff", text: undefined, label: `Wake ${thread.title}`, run: () => callbacks.wake(thread) }
-      : { icon: "Check", text: "Settle", label: `Settle ${thread.title}`, run: () => callbacks.settle(thread) };
+      : { icon: "Check", text: lines < 3 ? undefined : "Settle", label: `Settle ${thread.title}`, run: () => callbacks.settle(thread) };
   const snoozeAction = { icon: "AlarmClock", label: `Snooze ${thread.title}`, run: () => callbacks.openSnooze(thread) };
-  const moreAction = { icon: "MoreHorizontal", label: `More actions for ${thread.title}`, run: () => callbacks.openMenu(thread) };
+  const moreAction = { icon: "Ellipsis", label: `More actions for ${thread.title}`, run: () => callbacks.openMenu(thread) };
 
   const quickControls = (
     <>
@@ -432,13 +627,6 @@ export const ThreadRow = memo(function ThreadRow({
         onPress={primaryAction.run}
         testID={`t3-sidebar-primary-${thread.agentId}`}
       />
-      <RowAction
-        ui={ui}
-        icon={moreAction.icon}
-        label={moreAction.label}
-        onPress={moreAction.run}
-        testID={`t3-sidebar-more-${thread.agentId}`}
-      />
     </>
   );
 
@@ -446,7 +634,7 @@ export const ThreadRow = memo(function ThreadRow({
     quickControls
   ) : (
     <>
-      <StatusTrailing thread={thread} ui={ui} now={resolvedNow} variant={variant} />
+      <StatusTrailing thread={thread} ui={ui} now={resolvedNow} nested={nested} iconOnly={lines < 3} repliedAt={repliedAt} />
       {ui.compact ? (
         <RowAction
           ui={ui}
@@ -461,9 +649,12 @@ export const ThreadRow = memo(function ThreadRow({
 
   const surface = {
     marginHorizontal: 2,
-    marginVertical: 1,
+    marginVertical: lines < 3 ? 0 : 2,
     borderRadius: ui.radius,
-    backgroundColor: selected
+    userSelect: "none",
+    backgroundColor: marked
+      ? withAlpha(p.infoForeground, hover ? 0.24 : 0.17)
+      : selected
       ? p.sidebarRowActive
       : hover
         ? p.sidebarRowHover
@@ -471,44 +662,251 @@ export const ThreadRow = memo(function ThreadRow({
     // T3 Code only draws the inset hairline ring on light themes.
     borderWidth: 1,
     borderColor:
-      ui.light && (selected || hover) ? withAlpha(p.sidebarBorder, 0.7) : "transparent",
+      marked ? withAlpha(p.infoForeground, 0.45) : ui.light && (selected || hover) ? withAlpha(p.sidebarBorder, 0.7) : "transparent",
   } as const;
 
-  if (variant === "slim") {
-    return (
+  const branch = thread.branch?.trim();
+  const machineMark = show.showMachine ? (
+    <View
+      testID="t3-sidebar-machine"
+      // The machine gives way last: the branch and labels are cut first.
+      style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}
+    >
+      <Icon name={machineIcon(thread.hostLabel)} size={14} color={p.iconMuted} />
+      <Text
+        numberOfLines={1}
+        style={{ flexShrink: 1, color: p.secondaryLabel, fontSize: ui.font.small, lineHeight: 16 }}
+      >
+        {thread.hostLabel}
+      </Text>
+    </View>
+  ) : null;
+  const branchMark = show.showBranch && branch ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                flexShrink: 100000,
+                minWidth: 12,
+                overflow: "hidden",
+              }}
+            >
+              <View style={{ flexShrink: 0 }}><Icon name="GitBranch" size={12} color={p.iconMuted} /></View>
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: p.secondaryLabel,
+                  fontSize: ui.font.small,
+                  lineHeight: 16,
+                  maxWidth: 132,
+                }}
+              >
+                {branch}
+              </Text>
+            </View>
+          ) : null;
+  const provider = providerId(thread.provider);
+  const providerMark = (
+    <View style={{ opacity: 0.6, flexShrink: 0 }}>
+      <ProviderIcon
+        provider={provider}
+        hostId={thread.serverId}
+        size={14}
+        color={providerColor(provider, ui)}
+      />
+    </View>
+  );
+
+  const diff = thread.diffStat;
+  const hasDiff = show.showChanges && diff !== null && (diff.additions > 0 || diff.deletions > 0);
+  const pr = show.showPullRequest ? thread.pullRequest : null;
+
+  const changeMarks = (
+    <>
+      {hasDiff && diff ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: ui.font.small,
+            lineHeight: 16,
+            fontWeight: "500",
+            fontVariant: ["tabular-nums"],
+            flexShrink: 0,
+          }}
+        >
+          <Text style={{ color: p.successForeground }}>+{formatCount(diff.additions)}</Text>
+          <Text style={{ color: p.secondaryLabel }}> </Text>
+          <Text style={{ color: p.errorForeground }}>-{formatCount(diff.deletions)}</Text>
+        </Text>
+      ) : null}
+      {show.showCommits && thread.aheadBehind && (thread.aheadBehind.ahead > 0 || thread.aheadBehind.behind > 0) ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            color: p.secondaryLabel,
+            fontSize: ui.font.small,
+            lineHeight: 16,
+            fontVariant: ["tabular-nums"],
+            flexShrink: 0,
+          }}
+        >
+          {thread.aheadBehind.ahead > 0 ? `↑${thread.aheadBehind.ahead}` : ""}
+          {thread.aheadBehind.ahead > 0 && thread.aheadBehind.behind > 0 ? " " : ""}
+          {thread.aheadBehind.behind > 0 ? `↓${thread.aheadBehind.behind}` : ""}
+        </Text>
+      ) : null}
+      {show.showCommits && thread.isDirty ? (
+        <View
+          accessibilityLabel="Uncommitted changes"
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: p.warning,
+            flexShrink: 0,
+          }}
+        />
+      ) : null}
+      {show.showLabels && thread.labels.length > 0 ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3,
+            flexShrink: 100000,
+            minWidth: 11,
+          overflow: "hidden",
+          }}
+        >
+          <View style={{ flexShrink: 0 }}><Icon name="Tag" size={11} color={p.iconMuted} /></View>
+          <Text
+            numberOfLines={1}
+            style={{
+              color: p.secondaryLabel,
+              fontSize: ui.font.tiny,
+              lineHeight: 15,
+              maxWidth: 74,
+            }}
+          >
+            {thread.labels[0]}
+            {thread.labels.length > 1 ? ` +${thread.labels.length - 1}` : ""}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+  const tasks = thread.runningTasks;
+  const agentMarks = !show.showAgents ? null : (
+    <>
+      {tasks > 0 ? (
+        <View
+          testID="t3-sidebar-tasks"
+          {...webTitle(`${tasks} ${tasks === 1 ? "subagent or background task" : "subagents and background tasks"} running`)}
+          style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
+        >
+          <Icon name="Bot" size={14} color={p.iconMuted} />
+          <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, lineHeight: 16, fontVariant: ["tabular-nums"] }}>
+            {tasks}
+          </Text>
+        </View>
+      ) : null}
+      {thread.ultracode ? (
+        <View testID="t3-sidebar-ultracode" {...webTitle("Ultracode is on")} style={{ flexShrink: 0 }}>
+          <Icon name="Workflow" size={13} color={p.indigo} />
+        </View>
+      ) : null}
+    </>
+  );
+  const pinMark = pinned ? (
+    <PinMark ui={ui} title={thread.title} onPress={() => callbacks.unpin(thread)} />
+  ) : null;
+
+  const swipe: Swipe | undefined = !ui.compact
+    ? undefined
+    : settled
+      ? { verb: "Restore", icon: "Undo2", color: "#426ae9", blocked: false, run: () => callbacks.restore(thread) }
+      : { verb: "Settle", icon: "Check", color: "#07835c", blocked: !canSettle(thread.agent).ok, run: () => callbacks.settle(thread) };
+  // The outer box carries the drag key and, in a group, the connector to the heading.
+  const frame = (row: React.ReactNode) => (
+    <DragBox rowKey={thread.key} draggable={draggable} swipe={swipe} style={nested ? { paddingLeft: 20 } : undefined}>
+      {nested ? (
+        <View
+          testID="t3-sidebar-rail"
+          pointerEvents="none"
+          style={{ position: "absolute", left: 14, top: 0, bottom: 0, width: 8, opacity: groupActive ? 0.4 : 0.2 }}
+        >
+          {last ? null : (
+            <View style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 1, backgroundColor: p.sidebarForeground }} />
+          )}
+          <View
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: 8,
+              height: lines === 2 ? 17 : ui.compact ? 22 : 18,
+              borderColor: p.sidebarForeground,
+              borderLeftWidth: 1,
+              borderBottomWidth: 1,
+              borderBottomLeftRadius: 4,
+            }}
+          />
+        </View>
+      ) : null}
+      {row}
+    </DragBox>
+  );
+
+  if (lines < 3) {
+    return frame(
       <View
         ref={rowRef}
-        onPointerEnter={() => setHover(true)}
-        onPointerLeave={() => setHover(false)}
+        onPointerEnter={() => {
+        setHover(true);
+        callbacks.inspect(thread, rowRef.current);
+      }}
+        onPointerLeave={() => {
+        setHover(false);
+        callbacks.inspect(thread, null);
+      }}
         style={surface}
       >
+        <StateFlash flash={flash} motion={motion} ui={ui} />
         <Pressable
           testID={`t3-sidebar-row-${thread.agentId}`}
           accessibilityRole="button"
-          accessibilityLabel={`${thread.title}. ${accessibilityStatus(thread, now)}`}
+          accessibilityLabel={`${thread.title}. ${accessibilityStatus(thread, now, repliedAt)}`}
           accessibilityHint="Opens the chat. Right-click or long press for actions."
-          accessibilityState={{ selected }}
-          onPress={() => callbacks.openThread(thread)}
-          onLongPress={() => callbacks.openMenu(thread)}
+          accessibilityState={{ selected: selected || marked }}
+          aria-selected={selected || marked}
+          onPress={(event) => callbacks.openThread(thread, event)}
+          onLongPress={longPress}
+          onPressOut={touch?.letGo}
           delayLongPress={420}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           style={({ pressed }) => ({
-            height: ui.compact ? 44 : 36,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 8,
-            opacity: pressed ? 0.78 : 1,
+            height: lines === 2 ? (ui.compact ? 54 : 46) : ui.compact ? 44 : 36,
+            justifyContent: "center",
+            paddingHorizontal: 9,
+            opacity: pressed ? 0.78 : busy && !nested && !lit ? 0.7 : 1,
           })}
         >
-          {pinned ? <Icon name="Pin" size={12} color={p.secondaryLabel} /> : null}
+          <View style={{ height: lines === 2 ? 22 : 28, flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View
+            testID={lit || selected || !(settled || snoozed) ? undefined : "t3-sidebar-dimmed-mark"}
+            style={{ opacity: lit || selected || !(settled || snoozed) ? 1 : 0.4 }}
+          >
+            <ProjectMark thread={thread} name={projectLine} ui={ui} gray={(settled || snoozed) && !lit && !selected} />
+          </View>
+          {pinMark}
           <Text
             numberOfLines={1}
             style={{
               flex: 1,
               minWidth: 0,
-              color: receded ? p.secondaryLabel : p.sidebarForeground,
+              color: settled || snoozed ? (receded && !lit ? p.secondaryLabel : p.sidebarForeground) : titleColor,
               fontSize: ui.font.title,
               lineHeight: ui.line.title,
               fontWeight: receded ? "400" : "500",
@@ -529,38 +927,54 @@ export const ThreadRow = memo(function ThreadRow({
           >
             {quickSlot}
           </View>
+          </View>
+          {lines === 2 ? (
+            <View style={{ height: 16, flexDirection: "row", alignItems: "center", gap: 6, overflow: "hidden" }}>
+              {machineMark}
+              {branchMark}
+              {changeMarks}
+              <View style={{ flex: 1, minWidth: 2 }} />
+              {pr ? <PullRequestBadge pr={pr} ui={ui} /> : null}
+          {agentMarks}
+              {providerMark}
+            </View>
+          ) : null}
         </Pressable>
-      </View>
+      </View>,
     );
   }
 
-  const branch = thread.branch?.trim();
-  const diff = thread.diffStat;
-  const hasDiff = diff !== null && (diff.additions > 0 || diff.deletions > 0);
-  const pr = thread.pullRequest;
-
-  return (
+  return frame(
     <View
       ref={rowRef}
-      onPointerEnter={() => setHover(true)}
-      onPointerLeave={() => setHover(false)}
+      onPointerEnter={() => {
+        setHover(true);
+        callbacks.inspect(thread, rowRef.current);
+      }}
+      onPointerLeave={() => {
+        setHover(false);
+        callbacks.inspect(thread, null);
+      }}
       style={surface}
     >
+      <StateFlash flash={flash} motion={motion} ui={ui} />
       <Pressable
         testID={`t3-sidebar-row-${thread.agentId}`}
         accessibilityRole="button"
-        accessibilityLabel={`${thread.title}. ${projectLine}. ${accessibilityStatus(thread, resolvedNow)}`}
+        accessibilityLabel={`${thread.title}. ${projectLine}. ${accessibilityStatus(thread, resolvedNow, repliedAt)}`}
         accessibilityHint="Opens the chat. Right-click or long press for actions."
-        accessibilityState={{ selected }}
-        onPress={() => callbacks.openThread(thread)}
-        onLongPress={() => callbacks.openMenu(thread)}
+        accessibilityState={{ selected: selected || marked }}
+          aria-selected={selected || marked}
+        onPress={(event) => callbacks.openThread(thread, event)}
+        onLongPress={longPress}
+        onPressOut={touch?.letGo}
         delayLongPress={420}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         style={({ pressed }) => ({
           paddingHorizontal: 9,
-          paddingVertical: ui.compact ? 9 : 8,
-          opacity: pressed ? 0.78 : 1,
+          paddingVertical: ui.compact ? 9 : 7,
+          opacity: pressed ? 0.78 : busy && !lit ? 0.7 : 1,
         })}
       >
         {/* Line 1: project icon, project name, pin, and the status/hover slot. */}
@@ -571,21 +985,11 @@ export const ThreadRow = memo(function ThreadRow({
               minWidth: 0,
               flexDirection: "row",
               alignItems: "center",
-              gap: 5,
+              gap: 6,
             }}
           >
-            <View style={{ opacity: receded ? 0.55 : 1, width: 16, height: 16 }}>
-              {thread.projectRef ? (
-                <ProjectIcon
-                  project={thread.projectRef}
-                  size={16}
-                  displayName={thread.projectName ?? undefined}
-                />
-              ) : (
-                <Icon name="Folder" size={15} color={p.iconMuted} />
-              )}
-            </View>
-            {pinned ? <Icon name="Pin" size={12} color={p.secondaryLabel} /> : null}
+            <ProjectMark thread={thread} name={projectLine} ui={ui} />
+            {pinMark}
             <Text
               numberOfLines={1}
               style={{
@@ -639,9 +1043,10 @@ export const ThreadRow = memo(function ThreadRow({
         <View
           style={{
             marginTop: 4,
-            height: ui.line.title,
+            height: 20,
             flexDirection: "row",
             alignItems: "center",
+            gap: 6,
           }}
         >
           <Text
@@ -649,7 +1054,7 @@ export const ThreadRow = memo(function ThreadRow({
             style={{
               flex: 1,
               minWidth: 0,
-              color: receded ? p.secondaryLabel : p.sidebarForeground,
+              color: titleColor,
               fontSize: ui.font.title,
               lineHeight: ui.line.title,
               fontWeight: receded ? "400" : "500",
@@ -659,160 +1064,27 @@ export const ThreadRow = memo(function ThreadRow({
           </Text>
         </View>
 
-        {/* Line 3: branch, diff, labels on the left; PR and provider identity on the right. */}
+        {/* Line 3: machine, branch, diff and labels on the left; PR and provider on the right.
+            T3 Code shows the machine on every chat, so this line is always there. */}
         <View
           style={{
             marginTop: 2,
-            height: 18,
+            height: 16,
             flexDirection: "row",
             alignItems: "center",
             gap: 6,
             overflow: "hidden",
           }}
         >
-          {showBranch && branch ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                flexShrink: 1,
-                minWidth: 0,
-                opacity: receded ? 0.75 : 1,
-              }}
-            >
-              <Icon name="GitBranch" size={12} color={p.iconMuted} />
-              <Text
-                numberOfLines={1}
-                style={{
-                  color: p.secondaryLabel,
-                  fontSize: ui.font.small,
-                  lineHeight: 16,
-                  maxWidth: 132,
-                }}
-              >
-                {branch}
-              </Text>
-            </View>
-          ) : (
-            <Text
-              numberOfLines={1}
-              style={{
-                flexShrink: 1,
-                minWidth: 0,
-                color: p.secondaryLabel,
-                fontSize: ui.font.small,
-                lineHeight: 16,
-                opacity: receded ? 0.75 : 1,
-              }}
-            >
-              {thread.model?.trim() || thread.provider}
-            </Text>
-          )}
-          {hasDiff && diff ? (
-            <Text
-              numberOfLines={1}
-              style={{
-                fontSize: ui.font.small,
-                lineHeight: 16,
-                fontWeight: "500",
-                fontVariant: ["tabular-nums"],
-                flexShrink: 0,
-              }}
-            >
-              <Text style={{ color: p.successForeground }}>+{formatCount(diff.additions)}</Text>
-              <Text style={{ color: p.secondaryLabel }}> </Text>
-              <Text style={{ color: p.errorForeground }}>-{formatCount(diff.deletions)}</Text>
-            </Text>
-          ) : null}
-          {thread.aheadBehind && (thread.aheadBehind.ahead > 0 || thread.aheadBehind.behind > 0) ? (
-            <Text
-              numberOfLines={1}
-              style={{
-                color: p.secondaryLabel,
-                fontSize: ui.font.small,
-                lineHeight: 16,
-                fontVariant: ["tabular-nums"],
-                flexShrink: 0,
-              }}
-            >
-              {thread.aheadBehind.ahead > 0 ? `↑${thread.aheadBehind.ahead}` : ""}
-              {thread.aheadBehind.ahead > 0 && thread.aheadBehind.behind > 0 ? " " : ""}
-              {thread.aheadBehind.behind > 0 ? `↓${thread.aheadBehind.behind}` : ""}
-            </Text>
-          ) : null}
-          {thread.isDirty ? (
-            <View
-              accessibilityLabel="Uncommitted changes"
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: 3,
-                backgroundColor: p.warning,
-                flexShrink: 0,
-              }}
-            />
-          ) : null}
-          {thread.labels.length > 0 ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                flexShrink: 1,
-                minWidth: 0,
-              }}
-            >
-              <Icon name="Tag" size={11} color={p.iconMuted} />
-              <Text
-                numberOfLines={1}
-                style={{
-                  color: p.secondaryLabel,
-                  fontSize: ui.font.tiny,
-                  lineHeight: 15,
-                  maxWidth: 74,
-                }}
-              >
-                {thread.labels[0]}
-                {thread.labels.length > 1 ? ` +${thread.labels.length - 1}` : ""}
-              </Text>
-            </View>
-          ) : null}
+          {machineMark}
+          {branchMark}
+          {changeMarks}
           <View style={{ flex: 1, minWidth: 2 }} />
-          {pr ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                flexShrink: 0,
-              }}
-            >
-              <Icon name="GitPullRequest" size={12} color={prColor(pr, ui)} />
-              <Text
-                numberOfLines={1}
-                style={{
-                  color: prColor(pr, ui),
-                  fontSize: ui.font.small,
-                  lineHeight: 16,
-                  fontWeight: "500",
-                  fontVariant: ["tabular-nums"],
-                }}
-              >
-                {pr.number !== null ? `#${pr.number}` : "PR"}
-              </Text>
-            </View>
-          ) : null}
-          <View style={{ opacity: 0.7, flexShrink: 0 }}>
-            <ProviderIcon
-              provider={providerId(thread.provider)}
-              hostId={thread.serverId}
-              size={14}
-              color={p.secondaryLabel}
-            />
-          </View>
+          {pr ? <PullRequestBadge pr={pr} ui={ui} /> : null}
+          {agentMarks}
+          {providerMark}
         </View>
       </Pressable>
-    </View>
+    </View>,
   );
-});
+}, sameRow);

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, copyText } from "@getpaseo/plugin/client/ui";
+import { cleanGroupName, GROUP_NAME_MAX, newGroupId, type ThreadGroup } from "../shared/groups";
 import {
   canSettle,
   canSnooze,
@@ -26,13 +27,17 @@ import {
   Sheet,
 } from "./ui";
 import type { ThreadActions } from "./data";
+import { SnoozeContext } from "./snooze";
+import { ThreadDetails } from "./hover-card";
 
 export type ThreadMenuPage =
   | "main"
+  | "details"
   | "snooze"
   | "custom"
   | "rename"
   | "labels"
+  | "group"
   | "archiveChat"
   | "archive";
 
@@ -58,7 +63,17 @@ export function ThreadMenu({
   theme,
   compact,
   actions,
+  groups,
+  onSelect,
+  repliedAt = null,
+  details = false,
 }: {
+  /** Shows the chat's details above the actions, not behind an item. */
+  details?: boolean;
+  repliedAt?: number | null;
+  /** Starts a selection of several chats. Phones have no Ctrl or Shift click. */
+  onSelect?: (thread: Thread) => void;
+  groups: readonly ThreadGroup[];
   visible: boolean;
   thread: Thread | null;
   initialPage?: ThreadMenuPage;
@@ -71,11 +86,13 @@ export function ThreadMenu({
   const ui = useMemo(() => createUI(theme, compact), [theme, compact]);
   const [page, setPage] = useState<ThreadMenuPage>(initialPage);
   const [rootPage, setRootPage] = useState<ThreadMenuPage>(initialPage);
+  const hours = useContext(SnoozeContext);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [labels, setLabels] = useState<readonly string[]>([]);
   const [labelDraft, setLabelDraft] = useState("");
+  const [groupDraft, setGroupDraft] = useState("");
   const [customMode, setCustomMode] = useState<"duration" | "datetime">("duration");
   const [customAmount, setCustomAmount] = useState("2");
   const [customUnit, setCustomUnit] = useState<DurationUnit>("hours");
@@ -91,6 +108,7 @@ export function ThreadMenu({
     setBusy(false);
     setError("");
     setLabelDraft("");
+    setGroupDraft("");
     setCustomError("");
     setCustomMode("duration");
     setCustomAmount("2");
@@ -122,7 +140,9 @@ export function ThreadMenu({
           ? "Rename workspace"
           : page === "labels"
             ? "Workspace labels"
-            : page === "archiveChat"
+            : page === "group"
+              ? "Move to group"
+              : page === "archiveChat"
               ? "Archive chat"
               : page === "archive"
                 ? "Archive workspace"
@@ -175,6 +195,15 @@ export function ThreadMenu({
     void run(() => actions.renameWorkspace(thread, next));
   };
 
+  const submitGroup = () => {
+    const name = cleanGroupName(groupDraft);
+    if (!name) return;
+    // Typing an existing name joins that group rather than making a twin.
+    const group =
+      groups.find((entry) => entry.name.toLowerCase() === name.toLowerCase()) ?? { id: newGroupId(), name };
+    void run(() => actions.setGroup([thread], group, `Moved to “${group.name}”`));
+  };
+
   const submitLabel = () => {
     const next = labelDraft.trim();
     if (!next) return;
@@ -221,10 +250,28 @@ export function ThreadMenu({
   ) : null;
 
   let body: React.ReactNode = null;
+  const facts = (
+    <View testID="t3-sidebar-details" style={{ gap: details ? 6 : 10, padding: 8 }}>
+      <ThreadDetails thread={thread} now={now} repliedAt={repliedAt} ui={ui} large />
+    </View>
+  );
 
-  if (page === "main") {
+  if (page === "details") {
     body = (
       <>
+        {BackRow}
+        {facts}
+      </>
+    );
+  } else if (page === "main") {
+    body = (
+      <>
+        {details ? (
+          <>
+            {facts}
+            <Divider color={ui.c.border} />
+          </>
+        ) : null}
         {thread.lane === "settled" ? (
           <MenuItem
             ui={ui}
@@ -278,8 +325,21 @@ export function ThreadMenu({
           disabled={busy}
           onPress={() => void run(() => (thread.lane === "pinned" ? actions.unpin(thread) : actions.pin(thread)))}
         />
+        <MenuItem
+          ui={ui}
+          icon="Group"
+          title={thread.group ? "Change group…" : "Add to group…"}
+          detail={thread.group?.name}
+          disabled={busy}
+          testID="t3-sidebar-menu-group"
+          onPress={() => setPage("group")}
+        />
+        {onSelect ? (
+          <MenuItem ui={ui} icon="ListChecks" title="Select chats…" disabled={busy} onPress={() => closeAnd(() => onSelect(thread))} />
+        ) : null}
         {error ? <InlineError ui={ui} message={error} /> : null}
         <Divider color={ui.c.border} />
+        {compact && !details ? <MenuItem ui={ui} icon="Info" title="Details…" disabled={busy} onPress={() => setPage("details")} /> : null}
         <MenuItem
           ui={ui}
           icon="Copy"
@@ -341,7 +401,7 @@ export function ThreadMenu({
       </>
     );
   } else if (page === "snooze") {
-    const options = snoozeOptions(now);
+    const options = snoozeOptions(now, hours);
     body = (
       <>
         {BackRow}
@@ -625,6 +685,51 @@ export function ThreadMenu({
           </View>
         </View>
         {error ? <InlineError ui={ui} message={error} /> : null}
+      </>
+    );
+  } else if (page === "group") {
+    body = (
+      <>
+        {BackRow}
+        {groups.map((group) => (
+          <MenuItem
+            key={group.id}
+            ui={ui}
+            icon={group.id === thread.group?.id ? "Check" : "Group"}
+            title={group.name}
+            selected={group.id === thread.group?.id}
+            disabled={busy || group.id === thread.group?.id}
+            onPress={() => void run(() => actions.setGroup([thread], group, `Moved to “${group.name}”`))}
+          />
+        ))}
+        {thread.group ? (
+          <MenuItem
+            ui={ui}
+            icon="Ungroup"
+            title="Remove from group"
+            disabled={busy}
+            onPress={() => void run(() => actions.setGroup([thread], null, `Removed from “${thread.group?.name}”`))}
+          />
+        ) : null}
+        {groups.length > 0 ? <Divider color={ui.c.border} /> : null}
+        <View style={{ flexDirection: "row", gap: 6, padding: 4, alignItems: "center" }}>
+          <TextInput
+            accessibilityLabel="New group name"
+            testID="t3-sidebar-group-name"
+            autoFocus={!compact}
+            maxLength={GROUP_NAME_MAX}
+            value={groupDraft}
+            onChangeText={setGroupDraft}
+            placeholder="New group"
+            placeholderTextColor={ui.c.foregroundMuted}
+            style={[modalStyles.field(ui), { flex: 1, minWidth: 0 }]}
+            onSubmitEditing={submitGroup}
+            returnKeyType="done"
+          />
+          <View style={{ minWidth: 74 }}>
+            <PrimaryButton ui={ui} label="Create" busy={busy} disabled={!cleanGroupName(groupDraft)} onPress={submitGroup} />
+          </View>
+        </View>
       </>
     );
   } else if (page === "archiveChat") {

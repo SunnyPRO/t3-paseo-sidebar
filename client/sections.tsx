@@ -1,0 +1,129 @@
+import { View } from "react-native";
+import type { Preferences } from "../shared/preferences";
+import { clusterByGroup, type ThreadGroup } from "../shared/groups";
+import type { Flash, FlashMotion } from "./flash";
+import type { GroupSection } from "./group";
+import type { Thread } from "./model";
+import { ThreadRow, type ThreadRowCallbacks } from "./row";
+import type { UI } from "./ui";
+
+export type ListCluster = {
+  key: string;
+  /** Null for a single chat. */
+  heading: { id: string; name: string; group: ThreadGroup | null; toggleKey: string; open: boolean } | null;
+  members: readonly Thread[];
+  /** A closed group keeps the open chat's row, so you can see where you are. */
+  shown: readonly Thread[];
+};
+
+/** A section's chats as they list: groups under a heading, or one heading per project. */
+export function listClusters(
+  section: GroupSection,
+  threads: readonly Thread[],
+  options: {
+    byProject: boolean;
+    /** The chat that is open now. */
+    openKey: string | null;
+    /** `start` is how the heading begins, before anyone touches it. */
+    isOpen: (toggleKey: string, start: boolean) => boolean;
+  },
+): ListCluster[] {
+  const headed = (id: string, name: string, members: readonly Thread[], group: ThreadGroup | null): ListCluster => {
+    // Set-aside groups start closed.
+    const parked = section === "snoozed" || section === "settled";
+    const toggleKey = parked ? `${section}:${id}` : id;
+    const open = options.isOpen(toggleKey, !parked);
+    return {
+      key: `group:${section}:${id}`,
+      heading: { id, name, group, toggleKey, open },
+      members,
+      shown: open ? members : members.filter((thread) => thread.key === options.openKey),
+    };
+  };
+  if (section === "active" && options.byProject) {
+    const projects = new Map<string, Thread[]>();
+    for (const thread of threads) {
+      projects.set(thread.projectKey, [...(projects.get(thread.projectKey) ?? []), thread]);
+    }
+    return [...projects].map(([key, members]) =>
+      headed(`project:${key}`, members[0]?.projectName ?? "No project", members, null),
+    );
+  }
+  // A chat and the chats it opened need a heading only where two of them are listed.
+  const lone = new Set<string>();
+  const listed = new Map<string, number>();
+  for (const { group } of threads) if (group) listed.set(group.id, (listed.get(group.id) ?? 0) + 1);
+  for (const thread of threads) {
+    if (thread.opened && listed.get(thread.group!.id) === 1) lone.add(thread.key);
+  }
+  return clusterByGroup(
+    threads,
+    (thread) => (lone.has(thread.key) ? null : thread.group),
+    section === "active",
+  ).map(({ group, members }) =>
+    group
+      ? headed(group.id, group.name, members, group)
+      : { key: members[0]!.key, heading: null, members, shown: members },
+  );
+}
+
+export function SectionRows({
+  threads,
+  empty,
+  ui,
+  selectedKey,
+  show,
+  now,
+  variant = "card",
+  nested = false,
+  groupActive = false,
+  draggable = false,
+  flashes,
+  replies,
+  marked,
+  motion,
+  callbacks,
+}: {
+  marked: ReadonlySet<string>;
+  replies: ReadonlyMap<string, number>;
+  flashes: ReadonlyMap<string, Flash>;
+  motion: FlashMotion;
+  nested?: boolean;
+  groupActive?: boolean;
+  draggable?: boolean;
+  threads: readonly Thread[];
+  empty?: React.ReactNode;
+  ui: UI;
+  selectedKey: string | null;
+  show: Preferences;
+  now: number;
+  variant?: "card" | "slim";
+  callbacks: ThreadRowCallbacks;
+}) {
+  return (
+    <View>
+      {threads.length === 0
+        ? empty
+        : threads.map((thread, index) => (
+            <ThreadRow
+              key={thread.key}
+              thread={thread}
+              selected={thread.key === selectedKey}
+              show={show}
+              now={now}
+              ui={ui}
+              variant={variant}
+              nested={nested}
+              last={index === threads.length - 1}
+              groupActive={groupActive}
+              draggable={draggable}
+              flash={flashes.get(thread.key)}
+              marked={marked.has(thread.key)}
+              repliedAt={replies.get(thread.key) ?? null}
+              motion={motion}
+              callbacks={callbacks}
+            />
+          ))}
+    </View>
+  );
+}

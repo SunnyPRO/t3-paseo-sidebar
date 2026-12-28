@@ -1,3 +1,5 @@
 node_modules/
+showcase/dist/
+showcase/shots/
 *.log
 .DS_Store

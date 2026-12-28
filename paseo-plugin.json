@@ -5,7 +5,8 @@
   "icon": "assets/icon.png",
   "media": [
     "assets/sidebar.png",
-    "assets/actions.png"
+    "assets/actions.png",
+    "assets/phone.png"
   ],
   "requirements": {
     "paseo": ">=0.22.0"

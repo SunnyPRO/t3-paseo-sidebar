@@ -2,6 +2,29 @@
 
 All notable changes to **T3 Sidebar** are recorded here.
 
+## Unreleased
+
+- Working, Snoozed and Settled are docked at the bottom again instead of scrolling out of view, and remember whether they are open.
+- Added named chat groups that expand and collapse, with pin, snooze, settle, rename and ungroup for the whole group, and an optional "Group by project" view. Chats opened by another chat join its group by themselves. Groups are a Labs feature in T3 Code; here they are on and can be turned off.
+- Drag chats and groups with a mouse or a finger to sort, pin, group, settle or restore them, and sort Working chats among themselves. The order is saved with the chat.
+- A bar at the top names your pinned chats when they are scrolled out of view, and brings you back to them.
+- The settings screen has a live preview and new settings: palette, row size (three, two or one line), what each row shows, Working section, details card, snooze hours, settling after 3 days or when a pull request is merged.
+- On phones: hold a row for a tick and its details, let go for its menu or move to drag it, swipe right to settle, and shelves that scroll with the inbox when the sidebar is short. Projects without a picture have the same two-letter tile as on desktop, and the empty space above Paseo's buttons is gone.
+- A settled chat comes back when any new turn starts, also one started by another agent or a schedule, as in T3 Code.
+- On phones, an icon beside Search opens plugin pages, so Paseo's Plugins line can be hidden.
+- Faster with many chats: only what changed is loaded and drawn again.
+- Select several chats with Ctrl/⌘ click or Shift click, or "Select chats…" on a phone, and settle, snooze, pin, group or archive them together.
+- Rest the mouse on a chat to see its details in full: status, folder, branch, changes, pull request, model and running subagents.
+- A chat that answered and went on working keeps a green "Replied … ago" mark until you open it, so you can see which chat made the sound.
+- Rows blink, pulse or wave when a chat changes state. Choose the motion, or none, in settings.
+- Rows show how many subagents and background tasks run, and whether Ultracode is on, next to the agent's mark.
+- Pinned chats have a clear pin you can click to unpin, and no longer fade.
+- Pull requests show their number and whether they are open, draft, closed or merged.
+- With a mouse, holding a row still no longer opens its menu; right-click does.
+- Every card and grouped chat shows the machine it runs on, as T3 Code does.
+- Matched rows to current T3 Code: tinted two-letter project monograms, dimmed read chats, colored Claude mark, and no "Active" header.
+- The undo bar no longer covers the shelves.
+
 ## 2.0.0 - 2026-12-28
 
 ### Added

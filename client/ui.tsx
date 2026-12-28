@@ -1,3 +1,4 @@
+import { statusIcons } from "./status-icons";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -110,6 +111,18 @@ function alpha(hex: string, opacity: number): string {
 }
 
 export { alpha as withAlpha };
+
+/** `data-*` attributes on web; React Native's types do not know the prop. */
+export function webData(values: Record<string, string>): object {
+  return Platform.OS === "web" ? { dataSet: values } : {};
+}
+
+/** A name for screen readers that also shows on hover on web. */
+export function webTitle(label: string): object {
+  return Platform.OS === "web"
+    ? { accessibilityLabel: label, ref: (node: unknown) => (node as HTMLElement | null)?.setAttribute?.("title", label) }
+    : { accessibilityLabel: label };
+}
 
 export const DEFAULT_ROW_TEXT: TextStyle = { includeFontPadding: false };
 
@@ -431,8 +444,13 @@ export function SectionHeader({
   count,
   open,
   toggle,
+  dropTarget = false,
+  replied = false,
   testID,
 }: {
+  /** A chat inside answered and went on working. */
+  replied?: boolean;
+  dropTarget?: boolean;
   ui: UI;
   label: string;
   count: number;
@@ -444,8 +462,10 @@ export function SectionHeader({
     <Pressable
       testID={testID}
       accessibilityRole="button"
-      accessibilityLabel={`${label}, ${count}`}
+      accessibilityLabel={`${label}, ${count}${replied ? ", new reply" : ""}`}
       accessibilityState={{ expanded: open }}
+      aria-expanded={open}
+      disabled={count === 0}
       onPress={toggle}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -453,16 +473,15 @@ export function SectionHeader({
         gap: 8,
         height: ui.compact ? 36 : 32,
         paddingHorizontal: 8,
-        marginTop: 4,
         borderRadius: ui.radius,
         backgroundColor: pressed ? ui.hover : "transparent",
       })}
     >
-      {/* T3 Code's CollapsibleSectionHeader: label, hairline rule, count, trailing chevron. */}
+      {/* T3 Code's CollapsibleSectionHeader. A header with a count draws no rule. */}
       <Text
         numberOfLines={1}
         style={{
-          color: ui.p.sidebarMutedForeground,
+          color: dropTarget ? ui.p.infoForeground : ui.p.sidebarMutedForeground,
           fontSize: ui.font.small,
           lineHeight: ui.line.small,
           fontWeight: "500",
@@ -470,15 +489,12 @@ export function SectionHeader({
       >
         {label}
       </Text>
-      <View
-        style={{
-          height: 1,
-          flex: 1,
-          minWidth: 8,
-          backgroundColor: ui.p.sidebarBorder,
-          opacity: 0.55,
-        }}
-      />
+      <View style={{ flex: 1 }} />
+      {replied ? (
+        <View testID="t3-sidebar-replied" {...webTitle("A chat in here replied and went on working")}>
+          <Icon icon={statusIcons(ui.p.sidebar).replied} size={14} color={ui.p.successForeground} />
+        </View>
+      ) : null}
       <Text
         style={{
           color: ui.p.sidebarMutedForeground,
@@ -490,10 +506,23 @@ export function SectionHeader({
       >
         {count}
       </Text>
-      <View style={{ transform: [{ rotate: open ? "0deg" : "-90deg" }] }}>
-        <Icon name="ChevronDown" size={12} color={ui.p.sidebarMutedForeground} />
-      </View>
+      {count > 0 ? (
+        <View style={{ transform: [{ rotate: open ? "0deg" : "-90deg" }] }}>
+          <Icon name="ChevronDown" size={12} color={ui.p.sidebarMutedForeground} />
+        </View>
+      ) : null}
     </Pressable>
+  );
+}
+
+/** T3 Code names the inbox sections only while a chat is dragged. */
+export function DragLabel({ ui, label, target }: { ui: UI; label: string; target: boolean }) {
+  const color = target ? ui.p.infoForeground : ui.p.sidebarMutedForeground;
+  return (
+    <View style={{ height: 24, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 8 }}>
+      <Text style={{ color, fontSize: ui.font.small, lineHeight: 16, fontWeight: "500" }}>{label}</Text>
+      <View style={{ flex: 1, height: 1, backgroundColor: color, opacity: target ? 0.5 : 0.3 }} />
+    </View>
   );
 }
 

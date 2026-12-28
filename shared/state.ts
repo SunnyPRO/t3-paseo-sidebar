@@ -8,6 +8,8 @@
  */
 
 export const STATE_KEY = "t3-sidebar.state";
+/** Why a chat was settled by itself, so one you bring back is not settled again for the same reason. */
+export const AUTO_KEY = "t3-sidebar.auto";
 export const LEGACY_SETTLED_KEY = "thread-inbox.settled";
 export const STATE_VERSION = 1 as const;
 
@@ -57,6 +59,7 @@ export type AttentionSource = {
   waitingOn?: number | null;
   backgroundWork?: { count?: number | null; runningCount?: number | null } | null;
   lastError?: string | null;
+  activeTurn?: { startedAt?: string | null } | null;
 };
 
 export type Lane = "pinned" | "active" | "working" | "snoozed" | "settled";
@@ -242,7 +245,20 @@ export function newEventSince(
 }
 
 /**
- * A settle holds until a new permission request, an error or a new prompt arrives. If it
+ * A turn that began or ended after the settle, whoever started it: you, another agent or a
+ * schedule. Settling is refused while a turn runs, so a running one without a time is new too.
+ */
+export function turnSinceSettled(record: SettledRecord, agent: AttentionSource): boolean {
+  if (agent.status === "running" || agent.status === "initializing") {
+    const startedAt = agent.activeTurn?.startedAt ?? null;
+    return startedAt === null || isNewerTimestamp(record.at, startedAt);
+  }
+  return agent.attentionReason === "finished" && isNewerTimestamp(record.at, agent.attentionTimestamp ?? null);
+}
+
+/**
+ * A settle holds until a new turn, a new permission request, an error or a new prompt arrives,
+ * as in T3 Code. If it
  * was made on a pending request, it stops covering once that request is gone and the agent
  * is idle again, so the result that follows still reaches the inbox.
  */
@@ -258,7 +274,7 @@ export function settledHolds(
   ) {
     return false;
   }
-  return newEventSince(record.sig, attentionSignature(agent)) === null;
+  return !turnSinceSettled(record, agent) && newEventSince(record.sig, attentionSignature(agent)) === null;
 }
 
 /**
@@ -424,17 +440,20 @@ function detailFor(until: number, now: number): string {
   return `${formatWeekday(until)} ${formatClock(until)}`;
 }
 
-export function snoozeOptions(now: number): SnoozeOption[] {
+/** Local hours for "This evening" and for the morning presets. */
+export type SnoozeHours = { evening: number; morning: number };
+
+export function snoozeOptions(now: number, hours: SnoozeHours = { evening: 18, morning: 9 }): SnoozeOption[] {
   const options: SnoozeOption[] = [];
   const add = (id: SnoozePresetId, label: string, until: number) => {
     if (until > now) options.push({ id, label, until, detail: detailFor(until, now) });
   };
   add("hour", "In 1 hour", now + HOUR_MS);
   add("three", "In 3 hours", now + 3 * HOUR_MS);
-  add("evening", "This evening", atLocal(now, 0, 18));
-  add("tomorrow", "Tomorrow", atLocal(now, 1, 9));
+  add("evening", "This evening", atLocal(now, 0, hours.evening));
+  add("tomorrow", "Tomorrow", atLocal(now, 1, hours.morning));
   const daysToMonday = (8 - new Date(now).getDay()) % 7 || 7;
-  add("monday", "Next Monday", atLocal(now, daysToMonday, 9));
+  add("monday", "Next Monday", atLocal(now, daysToMonday, hours.morning));
   return options.sort((left, right) => left.until - right.until);
 }
 

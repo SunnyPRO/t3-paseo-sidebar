@@ -1,0 +1,156 @@
+// A fake Paseo host with the parts of the plugin client API the sidebar calls. It keeps its
+// state in memory, applies writes a moment later like a real daemon, and logs every call.
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { hosts, type Host } from "./demo";
+
+export const calls: { name: string; args: unknown[] }[] = [];
+let failNext = false;
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach((listener) => listener());
+const later = async (name: string, args: unknown[], run: () => void) => {
+  calls.push({ name, args });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  if (failNext) {
+    failNext = false;
+    throw new Error("The host refused the change");
+  }
+  run();
+  changed();
+  return undefined as never;
+};
+const copy = <T,>(value: T): T => structuredClone(value);
+
+const page = (entries: unknown[]) => ({
+  entries,
+  pageInfo: { hasMore: false, nextCursor: null },
+  subscription: {
+    subscribe: ({ update }: { update: () => void }) => {
+      listeners.add(update);
+      return () => listeners.delete(update);
+    },
+    release: async () => {},
+  },
+});
+
+function clientFor(host: Host) {
+  return {
+    agents: {
+      list: async () =>
+        page(
+          copy(host.agents)
+            .filter((agent) => !agent.archivedAt)
+            .map((agent) => {
+              const workspace = host.workspaces.find((entry) => entry.id === agent.workspaceId)!;
+              return {
+                agent,
+                project: {
+                  projectKey: workspace.projectId,
+                  projectName: workspace.projectName,
+                  workspaceName: workspace.title ?? workspace.name,
+                  checkout: { isGit: true, currentBranch: workspace.branch, cwd: agent.cwd },
+                },
+              };
+            }),
+        ),
+    },
+    workspaces: { list: async () => page(copy(host.workspaces)) },
+    config: {
+      get: async () => ({
+        requestId: "r",
+        config: { plugins: { "agent-inbox": { enabled: true }, "better-paseo": { enabled: true }, genui: { enabled: false }, unknown: { enabled: true } } },
+      }),
+    },
+    projects: {
+      subscribe: () => () => {},
+      // One project has a picture of its own.
+      list: async () => ({
+        projects: [...new Set(host.workspaces.map(({ projectId }) => projectId))].map((projectId) => ({
+          projectId,
+          projectIconRevision: projectId === "acme/mobile" ? "automatic:1f2e" : "automatic:none:v1",
+        })),
+      }),
+    },
+  };
+}
+const clients = new Map(hosts.map((host) => [host.serverId, clientFor(host)]));
+export const getPaseoClient = (serverId: string) => clients.get(serverId)!;
+export const useHosts = () => hosts;
+export const useAgents = () => useMemo(() => [], []);
+
+const hostOf = (ref: { hostId: string }) => hosts.find((host) => host.serverId === ref.hostId)!;
+const paseo = {
+  agents: {
+    ref: (ref: { hostId: string; id: string }) => {
+      const agent = hostOf(ref).agents.find((entry) => entry.id === ref.id)!;
+      return {
+        setMetadata: (patch: Record<string, unknown>) =>
+          later("setMetadata", [ref.id, patch], () => {
+            for (const [key, value] of Object.entries(patch)) {
+              if (value === null) delete agent.metadata[key];
+              else agent.metadata[key] = copy(value);
+            }
+          }),
+        archive: () => later("archiveAgent", [ref.id], () => void (agent.archivedAt = new Date().toISOString())),
+      };
+    },
+  },
+  workspaces: {
+    ref: (ref: { hostId: string; id: string }) => {
+      const workspace = hostOf(ref).workspaces.find((entry) => entry.id === ref.id)!;
+      return {
+        setTitle: (title: string) => later("setTitle", [ref.id, title], () => void (workspace.title = title)),
+        setLabel: (name: string, { assigned }: { assigned: boolean }) =>
+          later("setLabel", [ref.id, name, assigned], () => {
+            workspace.labels = assigned
+              ? [...workspace.labels, name]
+              : workspace.labels.filter((label: string) => label !== name);
+          }),
+        archive: () =>
+          later("archiveWorkspace", [ref.id], () => void (workspace.archivingAt = new Date().toISOString())),
+      };
+    },
+  },
+};
+export const usePaseo = () => paseo;
+
+// One document per definition, kept for the tab like Paseo keeps them for the device.
+const documents = new Map<string, { values: any; revision: string }>();
+const settingsListeners = new Set<() => void>();
+export function useSettings(definition: { id: string; schema: { parse: (value: unknown) => unknown } }) {
+  const key = `paseo-settings:${definition.id}`;
+  if (!documents.has(key)) {
+    documents.set(key, { values: definition.schema.parse(JSON.parse(sessionStorage.getItem(key) ?? "{}")), revision: "1" });
+  }
+  const current = useSyncExternalStore(
+    (listener) => {
+      settingsListeners.add(listener);
+      return () => settingsListeners.delete(listener);
+    },
+    () => documents.get(key)!,
+  );
+  const [save] = useState(() => async (values: unknown) => {
+    sessionStorage.setItem(key, JSON.stringify(values));
+    documents.set(key, { values: definition.schema.parse(values), revision: `${Number(documents.get(key)!.revision) + 1}` });
+    settingsListeners.forEach((listener) => listener());
+    return true;
+  });
+  return { status: "ready", ...current, saving: false, saveError: null, error: null, save };
+}
+
+/** For the tests: read and change what the fake host holds. */
+export const host = {
+  agent: (id: string) => copy(hosts.flatMap((entry) => entry.agents).find((agent) => agent.id === id)),
+  workspace: (id: string) => copy(hosts.flatMap((entry) => entry.workspaces).find((entry) => entry.id === `ws-${id}`)),
+  update: (id: string, patch: Record<string, unknown>) => {
+    Object.assign(hosts.flatMap((entry) => entry.agents).find((agent) => agent.id === id)!, patch);
+    changed();
+  },
+  setPreferences: (patch: Record<string, unknown>) => {
+    const key = "paseo-settings:preferences";
+    const { values, revision } = documents.get(key)!;
+    documents.set(key, { values: { ...values, ...patch }, revision: `${Number(revision) + 1}` });
+    settingsListeners.forEach((listener) => listener());
+  },
+  failNext: () => void (failNext = true),
+  calls,
+};

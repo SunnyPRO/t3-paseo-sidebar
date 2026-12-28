@@ -125,6 +125,15 @@ test("settle holds across reading and metadata noise, opens on a new prompt or e
   // New error reactivates.
   const failed = agent({ status: "error", lastError: "boom" });
   assert.equal(settledHolds(record, failed, NOW + 3000), false);
+  // A turn someone else started reactivates, while it runs and when it is done.
+  const running = agent({ status: "running", activeTurn: { startedAt: iso(NOW + 2000) } });
+  assert.equal(settledHolds(record, running, NOW + 3000), false);
+  const answered = agent({ requiresAttention: true, attentionReason: "finished", attentionTimestamp: iso(NOW + 4000) });
+  assert.equal(settledHolds(record, answered, NOW + 5000), false);
+  // The answer it was settled on does not, also after it was read.
+  const before = agent({ requiresAttention: true, attentionReason: "finished", attentionTimestamp: iso(NOW - 4000) });
+  assert.equal(settledHolds(settledState(before, iso(NOW)).settled!, before, NOW + 5000), true);
+  assert.equal(settledHolds(settledState(before, iso(NOW)).settled!, source, NOW + 5000), true);
   // A new permission request reactivates.
   const permission = agent({ pendingPermissions: [{ id: "p3", kind: "tool" }] });
   assert.equal(settledHolds(record, permission, NOW + 3000), false);
@@ -241,4 +250,10 @@ test("time formatting helpers", () => {
   assert.equal(formatWakeShort(iso(NOW + 3_600_000), NOW), "in 1h");
   assert.equal(formatWakeShort(null, NOW), "indefinitely");
   assert.equal(attentionSignature(agent()).user, "2026-12-28T09:00:00.000Z");
+});
+
+test("snooze presets follow the chosen hours", () => {
+  const morning = new Date(2026, 11, 28, 10).getTime();
+  const at = Object.fromEntries(snoozeOptions(morning, { evening: 20, morning: 7 }).map((option) => [option.id, new Date(option.until).getHours()]));
+  assert.deepEqual([at.evening, at.tomorrow, at.monday], [20, 7, 7]);
 });

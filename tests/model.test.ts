@@ -8,17 +8,20 @@ import {
   pinnedState,
 } from "../shared/state.ts";
 import {
+  autoSettleReason,
   buildThreadModel,
+  keepDirectory,
+  keepThreads,
   filterSections,
   matchesSearch,
   providerId,
   type HostDirectory,
   type RawAgent,
 } from "../client/model.ts";
-import type { Preferences } from "../shared/preferences.ts";
+import { DEFAULT_PREFERENCES, type Preferences } from "../shared/preferences.ts";
 
 const NOW = Date.parse("2026-12-28T10:00:00.000Z");
-const PREFERENCES: Preferences = { showSubagents: false, showBranch: true, autoSettle: "off" };
+const PREFERENCES: Preferences = DEFAULT_PREFERENCES;
 
 function rawAgent(id: string, overrides: Partial<RawAgent> = {}): RawAgent {
   return {
@@ -245,4 +248,101 @@ test("provider handling and rich workspace facts", () => {
   assert.equal(thread.pullRequest?.number, 42);
   assert.equal(thread.isDirty, true);
   assert.deepEqual(thread.labels, ["frontend", "urgent"]);
+});
+
+const build = (agents: RawAgent[], preferences = PREFERENCES) =>
+  buildThreadModel({ hosts: [host(agents.map((agent) => ({ agent })))], preferences, now: NOW });
+
+test("chats opened by a chat group under it, unless taken out", () => {
+  const child = (id: string, metadata = {}) =>
+    rawAgent(id, { labels: { "paseo.parent-agent-id": "root" }, metadata });
+  const agents = [rawAgent("root"), child("one"), child("two", { "t3-sidebar.group": { id: "none" } }), rawAgent("other")];
+  const groups = (preferences = PREFERENCES) =>
+    Object.fromEntries(build(agents, preferences).threads.map((t) => [t.agentId, t.group?.name ?? null]));
+  assert.deepEqual(groups(), { root: "Chat root", one: "Chat root", two: null, other: null });
+  assert.deepEqual(groups({ ...PREFERENCES, threadGroups: false }), { root: null, one: null, two: null, other: null });
+  assert.equal(build(agents).threads.length, 4);
+});
+
+test("one pinned chat brings its group into Pinned", () => {
+  const group = { "t3-sidebar.group": { id: "g1", name: "G" } };
+  const { sections } = build([
+    rawAgent("a", { metadata: { ...group, [STATE_KEY]: pinnedState("2026-12-28T09:40:00.000Z") } }),
+    rawAgent("b", { metadata: group }),
+    rawAgent("c"),
+  ]);
+  assert.deepEqual(sections.pinned.map((t) => t.agentId), ["a", "b"]);
+  assert.deepEqual(sections.active.map((t) => t.agentId), ["c"]);
+});
+
+test("a dragged order wins over activity", () => {
+  const { sections } = build([
+    rawAgent("new"),
+    rawAgent("old", {
+      lastUserMessageAt: "2026-12-28T08:30:00.000Z",
+      metadata: { "t3-sidebar.order": { section: "active", rank: Date.parse("2026-12-28T11:00:00.000Z"), at: Date.parse("2026-12-28T09:00:00.000Z") } },
+    }),
+  ]);
+  assert.deepEqual(sections.active.map((t) => t.agentId), ["old", "new"]);
+});
+
+test("running tasks and Ultracode come from the chat's own snapshot", () => {
+  const [plain, busy] = build([
+    rawAgent("plain"),
+    rawAgent("busy", {
+      status: "running",
+      waitingOn: 5,
+      backgroundWork: { count: 4, runningCount: 3 },
+      options: { ultracode: true },
+    }),
+  ]).threads;
+  assert.deepEqual([plain!.runningTasks, plain!.ultracode], [0, false]);
+  assert.deepEqual([busy!.runningTasks, busy!.ultracode], [4, true]);
+});
+
+const DAY = 86_400_000;
+const modelOf = (entries: Parameters<typeof host>[0], preferences = PREFERENCES, now = NOW) =>
+  buildThreadModel({ hosts: [host(entries)], preferences, now });
+
+test("without the Working section, working chats list in Active and still read as working", () => {
+  const entries = [{ agent: rawAgent("run", { status: "running" }) }];
+  assert.equal(modelOf(entries).sections.working.length, 1);
+  const off = modelOf(entries, { ...PREFERENCES, workingSection: false });
+  assert.deepEqual([off.sections.working.length, off.sections.active[0]?.working], [0, true]);
+});
+
+test("unchanged chats and lists keep their objects, changed ones do not", () => {
+  const entries = () => [{ agent: rawAgent("a") }, { agent: rawAgent("b") }];
+  const first = modelOf(entries());
+  assert.equal(keepThreads(first, modelOf(entries(), PREFERENCES, NOW + 30_000)), first);
+  const next = keepThreads(first, modelOf([{ agent: rawAgent("a") }, { agent: rawAgent("b", { status: "running" }) }]));
+  const of = (model: typeof first, id: string) => model.threads.find((thread) => thread.agentId === id);
+  assert.equal(of(next, "a"), of(first, "a"));
+  assert.notEqual(of(next, "b"), of(first, "b"));
+  assert.equal(next.sections.settled, first.sections.settled);
+  assert.ok(next.sections.active.every((thread) => next.threads.includes(thread)));
+  const directory = host(entries());
+  assert.equal(keepDirectory(directory, host(entries())), directory);
+  assert.notEqual(keepDirectory(directory, host([{ agent: rawAgent("a") }])), directory);
+});
+
+test("auto-settle: idle time, pull requests, and never twice for one reason", () => {
+  const pr = (state: string) => ({ number: 1, url: "u", title: "t", state, isDraft: false, isMerged: state === "merged", checksStatus: null, reviewDecision: null, mergeable: null });
+  const thread = (overrides: Partial<RawAgent>, pullRequest: ReturnType<typeof pr> | null = null) => ({
+    ...modelOf([{ agent: rawAgent("x", overrides) }]).threads[0]!, pullRequest,
+  });
+  const idle = { ...PREFERENCES, autoSettle: "3" as const };
+  const old = { createdAt: new Date(NOW - 5 * DAY).toISOString(), lastUserMessageAt: new Date(NOW - 4 * DAY).toISOString() };
+  const reason = `idle:${NOW - 4 * DAY}`;
+  assert.equal(autoSettleReason(thread({}), idle, NOW), null);
+  assert.equal(autoSettleReason(thread(old), PREFERENCES, NOW), null);
+  assert.equal(autoSettleReason(thread(old), idle, NOW), reason);
+  assert.equal(autoSettleReason(thread({ ...old, metadata: { "t3-sidebar.auto": reason } }), idle, NOW), null);
+  assert.equal(autoSettleReason(thread(old, pr("open")), { ...idle, keepWithPullRequest: true }, NOW), null);
+  const merge = { ...PREFERENCES, settleOnMerge: true };
+  assert.equal(autoSettleReason(thread({}, pr("merged")), merge, NOW), "pr:u");
+  assert.equal(autoSettleReason(thread({}, pr("closed")), merge, NOW), "pr:u");
+  assert.equal(autoSettleReason(thread({}, pr("open")), merge, NOW), null);
+  assert.equal(autoSettleReason(thread({ status: "running" }, pr("merged")), merge, NOW), null);
+  assert.equal(autoSettleReason(thread({ requiresAttention: true, attentionReason: "finished" }, pr("merged")), merge, NOW), null);
 });

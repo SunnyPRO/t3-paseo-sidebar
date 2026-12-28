@@ -1,6 +1,22 @@
 /// <reference lib="dom" />
 import { Platform } from "react-native";
 
+/** Rules React Native styles cannot express. Runs on every web layout, including compact. */
+export function installSidebarStyles(): (() => void) | undefined {
+  if (Platform.OS !== "web" || typeof document === "undefined") return;
+  const style = document.createElement("style");
+  const mark = '[data-testid="t3-sidebar-project-mark"]';
+  const image = '[data-testid="t3-sidebar-project-image"]';
+  style.textContent = [
+    // Paseo draws a solid lettered tile when a project has no image; T3 Code's monogram replaces it.
+    `${mark} > ${image}:not(:has(img)) { visibility: hidden; }`,
+    `${mark}:has(> ${image} img) > [data-testid="t3-sidebar-monogram"] { visibility: hidden; }`,
+    '[data-testid="t3-sidebar-dimmed-mark"] { filter: grayscale(1); }',
+  ].join("\n");
+  document.head.append(style);
+  return () => style.remove();
+}
+
 export function dockNavigation() {
   if (Platform.OS !== "web" || typeof document === "undefined") return;
   const searchStyle = document.createElement("style");

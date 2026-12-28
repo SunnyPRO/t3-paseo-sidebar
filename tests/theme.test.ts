@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { T3_THEMES } from "../shared/t3-palettes.ts";
-import { isLightColor, resolveT3Theme } from "../shared/t3-theme.ts";
+import { isLightColor, resolveT3Theme, withPalette } from "../shared/t3-theme.ts";
 
 function paseoThemeFor(theme: (typeof T3_THEMES)[number], appearance: "light" | "dark"): PluginTheme {
   const p = theme[appearance];
@@ -108,4 +108,16 @@ test("theme matching tolerates case and whitespace in host colors", () => {
   const resolved = resolveT3Theme(noisy);
   assert.equal(resolved.matched, true);
   assert.equal(resolved.id, "grove");
+});
+
+test("a chosen palette resolves to itself on any Paseo theme, in Paseo's light or dark", () => {
+  for (const appearance of ["light", "dark"] as const) {
+    const base = paseoThemeFor(T3_THEMES[0]!, appearance);
+    base.colors.accent = "#123456";
+    for (const { id } of T3_THEMES) {
+      const { id: resolved, appearance: shown, matched } = resolveT3Theme(withPalette(base, id));
+      assert.deepEqual([resolved, shown, matched], [id, appearance, true]);
+    }
+    assert.equal(withPalette(base, "auto"), base);
+  }
 });
