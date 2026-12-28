@@ -659,6 +659,29 @@ test("select on a phone: from the menu, then taps", async (k) => {
   await k.page.screenshot({ path: `${shots}phone-select.png` });
   same(await k.page.evaluate(() => t3.opened), [], "a tap opened a chat");
 }, "compact=1");
+test("select on a phone: with the button, straight into a group", async (k) => {
+  await k.id("t3-sidebar-select").tap();
+  ok((await k.id("t3-sidebar-selection").innerText()).startsWith("Tap chats"), "hint");
+  for (const chat of ["ask", "failed", "approve"]) await k.row(chat).tap();
+  await k.row("ask").tap();
+  await k.row("ask").tap();
+  ok((await k.id("t3-sidebar-selection").innerText()).startsWith("3 chats"), "three");
+  await k.page.screenshot({ path: `${shots}phone-pick.png` });
+  await k.id("t3-sidebar-selection-to-group").tap();
+  await k.id("t3-sidebar-selection-group").fill("Payments");
+  await k.page.screenshot({ path: `${shots}phone-pick-group.png` });
+  await k.page.getByRole("button", { name: "Group 3 chats", exact: true }).click();
+  await k.wait(500);
+  for (const chat of ["ask", "failed", "approve"]) same(await k.group(chat), "Payments", chat);
+  same(await k.id("t3-sidebar-selection").count(), 0, "still selecting");
+  await k.id("t3-sidebar-select").tap();
+  await k.row("done").tap();
+  await k.row("done").tap();
+  ok((await k.id("t3-sidebar-selection").innerText()).startsWith("Tap chats"), "taking the last one out ended it");
+  await k.id("t3-sidebar-select").tap();
+  same(await k.id("t3-sidebar-check-done").count(), 0, "circles left");
+  same(await k.page.evaluate(() => [t3.opened, [...t3.missingIcons]]), [[], []], "opened a chat, or icons missing");
+}, "os=ios");
 test("details card: shows on rest, in full, and goes away", async (k) => {
   const card = k.id("t3-sidebar-hover-card");
   await k.row("release").hover();
@@ -814,6 +837,8 @@ for (const [where, query] of [["phone browser", "compact=1"], ["phone app", "os=
     ok((await top()) > before + 60, "did not scroll");
     same(await k.id("t3-sidebar-lifted").count(), 0, "a swipe lifted a row");
     await k.row("failed").tap();
+    await k.wait(400);
+    same(await k.page.evaluate(() => t3.steps), ["close", "open"], "closes before it opens the chat");
     same(await k.page.evaluate(() => t3.opened), ["failed"], "tap");
     same(await k.page.evaluate(() => [...t3.missingIcons]), [], "icons that do not exist");
   }, query);
@@ -910,6 +935,16 @@ for (const [where, query] of [["phone browser", "compact=1"], ["phone app", "os=
     same(await k.page.evaluate(() => [...t3.missingIcons]), [], "icons that do not exist");
   }, query);
 }
+test("details: a working chat shows how long, and it counts on", async (k) => {
+  await k.touch.hold(k.row("work-1"));
+  const time = async (id) => /Working · (\d+m \d\ds)/.exec(await k.id(id).innerText())?.[1];
+  const first = await time("t3-sidebar-peek");
+  ok(first, "no time while holding");
+  await k.wait(1200);
+  ok((await time("t3-sidebar-peek")) !== first, "stands still");
+  await k.touch.drop();
+  ok(await time("t3-sidebar-details"), "no time in the menu");
+}, "compact=1");
 test("holding a chat: the card stays on screen, works in sorted lists, and can be off", async (k) => {
   const screen = await k.box(k.id("t3-sidebar-scroll"));
   for (const chat of ["release", "ask", "failed"]) {

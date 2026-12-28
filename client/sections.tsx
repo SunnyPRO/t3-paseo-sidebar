@@ -81,10 +81,12 @@ export function SectionRows({
   flashes,
   replies,
   marked,
+  picking = false,
   motion,
   callbacks,
 }: {
   marked: ReadonlySet<string>;
+  picking?: boolean;
   replies: ReadonlyMap<string, number>;
   flashes: ReadonlyMap<string, Flash>;
   motion: FlashMotion;
@@ -119,6 +121,7 @@ export function SectionRows({
               draggable={draggable}
               flash={flashes.get(thread.key)}
               marked={marked.has(thread.key)}
+              picking={picking}
               repliedAt={replies.get(thread.key) ?? null}
               motion={motion}
               callbacks={callbacks}

@@ -12,9 +12,9 @@ All notable changes to **T3 Sidebar** are recorded here.
 - On phones: hold a row for a tick and its details, let go for its menu or move to drag it, swipe right to settle, and shelves that scroll with the inbox when the sidebar is short. Projects without a picture have the same two-letter tile as on desktop, and the empty space above Paseo's buttons is gone.
 - A settled chat comes back when any new turn starts, also one started by another agent or a schedule, as in T3 Code.
 - On phones, an icon beside Search opens plugin pages, so Paseo's Plugins line can be hidden.
-- Faster with many chats: only what changed is loaded and drawn again.
-- Select several chats with Ctrl/⌘ click or Shift click, or "Select chats…" on a phone, and settle, snooze, pin, group or archive them together.
-- Rest the mouse on a chat to see its details in full: status, folder, branch, changes, pull request, model and running subagents.
+- Faster with many chats: only what changed is loaded and drawn again. On phones the sidebar closes at once when you open a chat, and working chats no longer pulse, as in T3 Code.
+- Select several chats with Ctrl/⌘ click or Shift click, or the select button beside Search on a phone, and settle, snooze, pin, group or archive them together.
+- Rest the mouse on a chat to see its details in full: status, folder, branch, changes, pull request, model, running subagents, and how long it has been working.
 - A chat that answered and went on working keeps a green "Replied … ago" mark until you open it, so you can see which chat made the sound.
 - Rows blink, pulse or wave when a chat changes state. Choose the motion, or none, in settings.
 - Rows show how many subagents and background tasks run, and whether Ultracode is on, next to the agent's mark.

@@ -4,13 +4,35 @@ import { Animated, Platform, Text, View } from "react-native";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { machineIcon } from "../shared/machine";
 import { providerId, type Thread } from "./model";
-import { accessibilityStatus, ProjectMark, projectLineOf, providerColor } from "./row";
+import { formatElapsed } from "../shared/state";
+import { accessibilityStatus, ProjectMark, projectLineOf, providerColor, workingStart } from "./row";
 import type { Peek } from "./touch-drag";
 import { withAlpha, type UI } from "./ui";
 
 export type HoverTarget = { key: string; top: number; right: number };
 
 const WIDTH = 300;
+
+const isRunning = (thread: Thread) => thread.lane !== "settled" && thread.lane !== "snoozed" && !thread.pendingInput && !thread.error && (thread.working || thread.lane === "working");
+
+/** The time, moving on each second while the chat works. */
+function useSeconds(thread: Thread): number {
+  const [now, setNow] = useState(() => Date.now());
+  const running = isRunning(thread);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  return now;
+}
+
+/** The status in words, with how long a working chat has been at it. */
+function statusLine(thread: Thread, now: number, repliedAt: number | null): string {
+  const status = accessibilityStatus(thread, now, repliedAt);
+  if (isRunning(thread)) return `${status} · ${formatElapsed(workingStart(thread), now)}`;
+  return /^\d+[a-z]+$/.test(status) ? `Last active ${status} ago` : status;
+}
 
 /**
  * T3 Code's thread hover card: everything the row has to cut short, in full.
@@ -19,17 +41,17 @@ const WIDTH = 300;
 export function HoverCard({
   thread,
   target,
-  now,
   repliedAt,
   ui,
 }: {
   thread: Thread;
   target: HoverTarget;
-  now: number;
   repliedAt: number | null;
   ui: UI;
 }) {
   const ref = useRef<View | null>(null);
+  // Here and not in the details: each second needs a new copy.
+  const now = useSeconds(thread);
   useLayoutEffect(() => {
     const node = ref.current as unknown as HTMLElement | null;
     if (!node?.cloneNode) return;
@@ -73,7 +95,7 @@ export function HoverCard({
 }
 
 /** The same card on a phone, while a finger holds the row. Above the row if it fits, where the hand hides nothing, else below. */
-export function PeekCard({ thread, peek, now, repliedAt, ui }: { thread: Thread; peek: Peek; now: number; repliedAt: number | null; ui: UI }) {
+export function PeekCard({ thread, peek, repliedAt, ui }: { thread: Thread; peek: Peek; repliedAt: number | null; ui: UI }) {
   const shown = useRef(new Animated.Value(0)).current;
   /** Known after the first, invisible, drawing. */
   const [height, setHeight] = useState(0);
@@ -108,14 +130,19 @@ export function PeekCard({ thread, peek, now, repliedAt, ui }: { thread: Thread;
         }}
       >
         <Text style={{ color: p.sidebarForeground, fontSize: ui.font.body, lineHeight: ui.line.body, fontWeight: "600" }}>{thread.title}</Text>
-        <ThreadDetails thread={thread} now={now} repliedAt={repliedAt} ui={ui} large />
+        <LiveDetails thread={thread} repliedAt={repliedAt} ui={ui} large />
       </Animated.View>
     </Animated.View>
   );
 }
 
+/** The details with a running clock. */
+export function LiveDetails(props: Omit<Parameters<typeof ThreadDetails>[0], "now">) {
+  return <ThreadDetails {...props} now={useSeconds(props.thread)} />;
+}
+
 /** Everything a row cuts short, one fact per line. Phones also show it in the chat's menu. */
-export function ThreadDetails({
+function ThreadDetails({
   thread,
   now,
   repliedAt,
@@ -147,14 +174,13 @@ export function ThreadDetails({
     sync?.behind ? `${sync.behind} to pull` : null,
     thread.isDirty ? "uncommitted changes" : null,
   ].filter(Boolean);
-  const status = accessibilityStatus(thread, now, repliedAt);
   const agent = [thread.model ?? provider, thread.ultracode ? "Ultracode" : null].filter(Boolean).join(" · ");
   const tasks = thread.runningTasks;
 
   return (
     <>
       {large ? null : <Text style={{ color: p.sidebarForeground, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>{thread.title}</Text>}
-      {line("status", icon("Activity"), /^\d+[a-z]+$/.test(status) ? `Last active ${status} ago` : status)}
+      {line("status", icon("Activity"), statusLine(thread, now, repliedAt))}
       {line("project", <ProjectMark thread={thread} name={project} ui={ui} />, project)}
       {line("machine", icon(machineIcon(thread.hostLabel)), thread.hostLabel)}
       {thread.branch ? line("branch", icon("GitBranch"), thread.branch) : null}

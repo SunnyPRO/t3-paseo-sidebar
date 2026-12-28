@@ -31,11 +31,12 @@ const theme = {
   },
 } as const;
 const opened: string[] = [];
+const steps: string[] = [];
 /** What the phone would have felt. */
 const ticks: unknown[] = [];
 Object.assign(navigator, { vibrate: (ms: number) => ticks.push(ms) > 0 });
 if (os !== "web") Object.assign(window, { expo: { modules: { ExpoHaptics: { impactAsync: async (style: string) => void ticks.push(style) } } } });
-Object.assign(window, { t3: { host, toasts, copied, opened, missingIcons, ticks } });
+Object.assign(window, { t3: { host, toasts, copied, opened, missingIcons, ticks, steps } });
 
 function App() {
   const [agent, setAgent] = useState<any>({ kind: "agent", hostId: "h1", id: query.get("open") ?? "models" });
@@ -49,8 +50,8 @@ function App() {
           theme={theme}
           layout={{ compact, platform: os as "web" }}
           active={{ workspace: null, agent }}
-          navigation={{ openAgent: (ref: any) => (opened.push(ref.id), setAgent(ref)) } as never}
-          dismiss={() => {}}
+          navigation={{ openAgent: (ref: any) => (steps.push("open"), opened.push(ref.id), setAgent(ref)) } as never}
+          dismiss={() => void steps.push("close")}
           openSettings={() => void opened.push("settings")}
         />
       </View>}

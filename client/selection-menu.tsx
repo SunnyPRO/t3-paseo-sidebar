@@ -8,6 +8,8 @@ import type { Thread } from "./model";
 import { SnoozeContext } from "./snooze";
 import { createUI, Divider, MenuItem, modalStyles, PrimaryButton, Sheet } from "./ui";
 
+export type SelectionPage = "main" | "snooze" | "group" | "archive";
+
 export const chatCount = (count: number) => (count === 1 ? "1 chat" : `${count} chats`);
 
 /** One menu for all selected chats, as T3 Code opens on a selected row. */
@@ -16,6 +18,7 @@ export function SelectionMenu({
   threads,
   groups,
   position,
+  start = "main",
   onClose,
   onDone,
   theme,
@@ -26,6 +29,8 @@ export function SelectionMenu({
   threads: readonly Thread[];
   groups: readonly ThreadGroup[];
   position: { x: number; y: number } | null;
+  /** The page it opens on. */
+  start?: SelectionPage;
   onClose: () => void;
   /** After an action: the menu closes and the selection ends. */
   onDone: () => void;
@@ -34,13 +39,13 @@ export function SelectionMenu({
   actions: ThreadActions;
 }) {
   const ui = useMemo(() => createUI(theme, compact), [theme, compact]);
-  const [page, setPage] = useState<"main" | "snooze" | "group" | "archive">("main");
+  const [page, setPage] = useState<SelectionPage>(start);
   const hours = useContext(SnoozeContext);
   const [draft, setDraft] = useState("");
   useEffect(() => {
-    setPage("main");
+    setPage(start);
     setDraft("");
-  }, [visible]);
+  }, [start, visible]);
   if (!visible || threads.length === 0) return null;
 
   const run = (action: Promise<unknown>) => {

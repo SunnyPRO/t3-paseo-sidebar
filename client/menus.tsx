@@ -28,7 +28,7 @@ import {
 } from "./ui";
 import type { ThreadActions } from "./data";
 import { SnoozeContext } from "./snooze";
-import { ThreadDetails } from "./hover-card";
+import { LiveDetails } from "./hover-card";
 
 export type ThreadMenuPage =
   | "main"
@@ -252,7 +252,7 @@ export function ThreadMenu({
   let body: React.ReactNode = null;
   const facts = (
     <View testID="t3-sidebar-details" style={{ gap: details ? 6 : 10, padding: 8 }}>
-      <ThreadDetails thread={thread} now={now} repliedAt={repliedAt} ui={ui} large />
+      <LiveDetails thread={thread} repliedAt={repliedAt} ui={ui} large />
     </View>
   );
 

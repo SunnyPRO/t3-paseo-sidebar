@@ -140,37 +140,7 @@ function PullRequestBadge({ pr, ui }: { pr: PullRequestInfo; ui: UI }) {
   );
 }
 
-/** Port of T3 Code's `status-pulse` keyframes: bright hold, step down to 0.5, then back. */
-function useStatusPulse(active: boolean): Animated.Value {
-  const opacity = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!active) {
-      opacity.setValue(1);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 0.5,
-          duration: 650,
-          useNativeDriver: Platform.OS !== "web",
-        }),
-        Animated.delay(620),
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 430,
-          useNativeDriver: Platform.OS !== "web",
-        }),
-        Animated.delay(300),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [active, opacity]);
-  return opacity;
-}
-
-function workingStart(thread: Thread): number {
+export function workingStart(thread: Thread): number {
   const lastUser = thread.agent.lastUserMessageAt
     ? Date.parse(thread.agent.lastUserMessageAt)
     : Number.NaN;
@@ -193,22 +163,24 @@ function WorkingTimer({
   iconOnly?: boolean;
   repliedAt: number | null;
 }) {
-  const [now, setNow] = useState(() => Date.now());
+  const start = workingStart(thread);
+  const textAt = (now: number) => (iconOnly ? "" : formatElapsed(repliedAt ?? start, now));
+  // The text and not the time is kept, so a second that changes nothing on screen draws nothing.
+  const [, setShown] = useState("");
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setShown(textAt(Date.now())), 1000);
     return () => clearInterval(timer);
-  }, []);
-  const opacity = useStatusPulse(label !== "Waiting");
-  const elapsed = formatElapsed(workingStart(thread), now);
+  });
+  const now = Date.now();
+  const elapsed = formatElapsed(start, now);
   const color = label === "Waiting" ? ui.p.secondaryLabel : ui.p.infoForeground;
+  // Still, as in T3 Code since August 2026: a mark that pulses forever keeps the screen redrawing.
   const mark = (
-    <Animated.View style={{ opacity }}>
-      <Icon
-        name={label === "Waiting" ? statusIcons(ui.p.sidebar).waiting : statusIcons(ui.p.sidebar).working}
-        size={14}
-        color={color}
-      />
-    </Animated.View>
+    <Icon
+      name={label === "Waiting" ? statusIcons(ui.p.sidebar).waiting : statusIcons(ui.p.sidebar).working}
+      size={14}
+      color={color}
+    />
   );
   if (repliedAt !== null) {
     // An answer you have not seen is the news; the turning icon still says it is working.
@@ -507,6 +479,8 @@ export type ThreadRowProps = {
   repliedAt?: number | null;
   /** Part of a selection of several chats. */
   marked?: boolean;
+  /** Phones: a tap selects, so the row shows a check circle. */
+  picking?: boolean;
   thread: Thread;
   selected: boolean;
   /** Which fields to show. */
@@ -550,6 +524,7 @@ export const ThreadRow = memo(function ThreadRow({
   motion = "pulse",
   repliedAt = null,
   marked = false,
+  picking = false,
   callbacks,
 }: ThreadRowProps) {
   const [hover, setHover] = useState(false);
@@ -630,7 +605,11 @@ export const ThreadRow = memo(function ThreadRow({
     </>
   );
 
-  const quickSlot = showQuick ? (
+  const quickSlot = picking ? (
+    <View testID={`t3-sidebar-check-${thread.agentId}`} style={{ width: 36, height: 28, alignItems: "center", justifyContent: "center" }}>
+      <Icon name={marked ? "CircleCheck" : "Circle"} size={20} color={marked ? p.infoForeground : p.secondaryLabel} />
+    </View>
+  ) : showQuick ? (
     quickControls
   ) : (
     <>

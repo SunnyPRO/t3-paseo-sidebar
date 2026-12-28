@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -24,7 +24,7 @@ import { SnoozeContext } from "./snooze";
 import { DragBox, DragLandmark, TouchDragContext, useTouchDrag, type Scroller, type TouchView } from "./touch-drag";
 import { keepListed, NO_SELECTION, selectRange, toggleKey } from "../shared/selection";
 import { HoverCard, PeekCard, type HoverTarget } from "./hover-card";
-import { chatCount, SelectionMenu } from "./selection-menu";
+import { chatCount, SelectionMenu, type SelectionPage } from "./selection-menu";
 import { canSettle } from "../shared/state";
 import { useAutoSettle, useKept, useSidebarModel, useThreadActions, type ThreadMove } from "./data";
 import { hasReply, newestFlash, NO_FLASHES, StateFlash, useChatNews, type Flash, type FlashMotion } from "./flash";
@@ -64,6 +64,8 @@ const INITIAL_COLLAPSED: CollapsedState = {
 
 /** Below this height the shelves scroll with the inbox, as in T3 Code; docked they would leave it no room. */
 const DOCK_MIN_HEIGHT = 520;
+/** How long Paseo takes to slide the sidebar away. */
+const SLIDE_MS = 240;
 
 /** T3 Code shows ten settled threads, then 25 more at a time. */
 const SETTLED_INITIAL_COUNT = 10;
@@ -413,13 +415,16 @@ export function T3SidebarView({
     [checkPinned],
   );
   const [picked, setPicked] = useState(NO_SELECTION);
+  /** Phones: a tap selects chats until you are done, also before the first one. */
+  const [pickMode, setPickMode] = useState(false);
   const selection = useMemo(
     () => (model ? keepListed(picked, new Set(model.threads.map((thread) => thread.key))) : picked),
     [model, picked],
   );
+  const selecting = pickMode || selection.keys.size > 0;
   const canReorder = search.trim() === "" && !prefs.groupByProject;
   const mouse = useRowDrag(layoutRef, canReorder, dragConfig);
-  const touch = useTouchDrag(layoutRef, compact && canReorder, dragConfig, scrollers, docked, selection.keys.size === 0);
+  const touch = useTouchDrag(layoutRef, compact && canReorder, dragConfig, scrollers, docked, !selecting);
   const drag = mouse.view ?? touch.view;
   const isMouseDragging = mouse.isDragging;
   const isTouching = touch.isTouching;
@@ -430,7 +435,10 @@ export function T3SidebarView({
   const filtered = heldSections.current;
   const selectedProject = model?.projects.find((project) => project.key === projectKey) ?? null;
   const menuThread = menu && model ? model.threads.find((thread) => thread.key === menu.threadKey) ?? null : null;
-  const selectedAgentKey = active.agent ? `${active.agent.hostId}/${active.agent.id}` : null;
+  const activeAgentKey = active.agent ? `${active.agent.hostId}/${active.agent.id}` : null;
+  // On a phone the sidebar is on its way out by then: moving the highlight can wait for the chat.
+  const laterAgentKey = useDeferredValue(activeAgentKey);
+  const selectedAgentKey = compact ? laterAgentKey : activeAgentKey;
   const hostIds = useMemo(() => (data?.hosts ?? []).map((host) => host.serverId), [data]);
   const multiHost = (data?.hosts.length ?? 0) > 1;
   const hasFilters = search.trim() !== "" || projectKey !== null;
@@ -439,14 +447,14 @@ export function T3SidebarView({
     if (menu && !menuThread) setMenu(null);
   }, [menu, menuThread]);
 
-  const selecting = selection.keys.size > 0;
   const selectedThreads = useMemo(
     () => (selecting ? (model?.threads.filter((thread) => selection.keys.has(thread.key)) ?? []) : []),
     [model, selecting, selection],
   );
-  const [selectionMenu, setSelectionMenu] = useState<{ position: { x: number; y: number } | null } | null>(null);
+  const [selectionMenu, setSelectionMenu] = useState<{ position: { x: number; y: number } | null; page?: SelectionPage } | null>(null);
   const clearSelection = useCallback(() => {
     setPicked(NO_SELECTION);
+    setPickMode(false);
     setSelectionMenu(null);
   }, []);
   /** Rows from top to bottom, for a Shift click. Filled in while drawing. */
@@ -502,8 +510,9 @@ export function T3SidebarView({
   }, [clearSelection, isDragging, menuOpen, selecting]);
 
   // Read when something is pressed, so that a new value does not draw every row again.
-  const current = useRef({ actions, navigation, selectedAgentKey });
-  current.current = { actions, navigation, selectedAgentKey };
+  const current = useRef({ actions, navigation, dismiss, selectedAgentKey, selecting });
+  current.current = { actions, navigation, dismiss, selectedAgentKey, selecting };
+  const opening = useRef<{ frame: number; timer?: ReturnType<typeof setTimeout> }>({ frame: 0 });
 
   const openThread = useCallback(
     (thread: Thread, event?: GestureResponderEvent) => {
@@ -513,10 +522,19 @@ export function T3SidebarView({
       if (click?.ctrlKey || click?.metaKey) return setPicked(toggleKey(selectionRef.current, thread.key, listedOpen));
       if (click?.shiftKey) return setPicked(selectRange(selectionRef.current, thread.key, orderedKeys.current, listedOpen));
       // Phones have no modifier keys: while selecting, a tap adds or removes.
-      if (compact && selectionRef.current.keys.size > 0) return setPicked(toggleKey(selectionRef.current, thread.key, null));
+      if (compact && current.current.selecting) return setPicked(toggleKey(selectionRef.current, thread.key, null));
       clearSelection();
       setMenu(null);
-      navigation.openAgent(thread.ref);
+      if (!compact) return navigation.openAgent(thread.ref);
+      // Paseo builds the chat first and closes the sidebar after it, so the sidebar would stand still
+      // meanwhile. Close it first, as Paseo's own list does, and open the chat once that is on screen.
+      // In a browser the slide would stop halfway while the chat is built, so there it runs to its end.
+      cancelAnimationFrame(opening.current.frame);
+      clearTimeout(opening.current.timer);
+      current.current.dismiss();
+      opening.current.frame = requestAnimationFrame(() => {
+        opening.current.timer = setTimeout(() => current.current.navigation.openAgent(thread.ref), Platform.OS === "web" ? SLIDE_MS : 0);
+      });
     },
     [clearSelection, compact],
   );
@@ -616,6 +634,7 @@ export function T3SidebarView({
         flashes={flashes}
         replies={replies}
         marked={selection.keys}
+        picking={compact && selecting}
         motion={motion}
         callbacks={callbacks}
       />
@@ -1102,6 +1121,17 @@ export function T3SidebarView({
           {compact ? (
             <ActionButton
               ui={ui}
+              label={selecting ? "Stop selecting" : "Select chats"}
+              icon="ListChecks"
+              selected={selecting}
+              small
+              testID="t3-sidebar-select"
+              onPress={() => (selecting ? clearSelection() : setPickMode(true))}
+            />
+          ) : null}
+          {compact ? (
+            <ActionButton
+              ui={ui}
               label="Plugins"
               icon="Blocks"
               small
@@ -1233,8 +1263,24 @@ export function T3SidebarView({
           }}
         >
           <Text style={{ flex: 1, color: ui.c.foreground, fontSize: ui.font.small, lineHeight: ui.line.small }}>
-            {chatCount(selection.keys.size)} selected
+            {selection.keys.size === 0 ? "Tap chats to select them" : `${chatCount(selection.keys.size)} selected`}
           </Text>
+          {selection.keys.size > 0 ? (<>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Group the selected chats"
+            testID="t3-sidebar-selection-to-group"
+            onPress={() => setSelectionMenu({ position: null, page: "group" })}
+            style={({ pressed }) => ({
+              minHeight: compact ? 38 : 30,
+              paddingHorizontal: 10,
+              justifyContent: "center",
+              borderRadius: ui.radius - 1,
+              backgroundColor: pressed ? ui.pressed : ui.hover,
+            })}
+          >
+            <Text style={{ color: ui.p.infoForeground, fontSize: ui.font.small, fontWeight: "500" }}>Group…</Text>
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Actions for the selected chats"
@@ -1250,7 +1296,8 @@ export function T3SidebarView({
           >
             <Text style={{ color: ui.p.infoForeground, fontSize: ui.font.small, fontWeight: "500" }}>Actions…</Text>
           </Pressable>
-          <ActionButton ui={ui} label="Clear selection" icon="X" small onPress={clearSelection} />
+          </>) : null}
+          <ActionButton ui={ui} label={compact ? "Stop selecting" : "Clear selection"} icon="X" small onPress={clearSelection} />
         </View>
       ) : null}
       {/* Zero height: the undo bar floats over the list and never covers a shelf. */}
@@ -1369,10 +1416,11 @@ export function T3SidebarView({
         groups={allGroups}
         details={compact && prefs.detailsCard}
         repliedAt={menuThread ? (replies.get(menuThread.key) ?? null) : null}
-        onSelect={compact ? (thread) => setPicked(toggleKey(NO_SELECTION, thread.key, null)) : undefined}
+        onSelect={compact ? (thread) => (setPickMode(true), setPicked(toggleKey(NO_SELECTION, thread.key, null))) : undefined}
       />
 
       <SelectionMenu
+        start={selectionMenu?.page}
         visible={selectionMenu !== null}
         threads={selectedThreads}
         groups={allGroups}
@@ -1387,7 +1435,6 @@ export function T3SidebarView({
         <HoverCard
           thread={hoverThread}
           target={hoverTarget!}
-          now={Date.now()}
           repliedAt={replies.get(hoverThread.key) ?? null}
           ui={ui}
         />
@@ -1409,7 +1456,7 @@ export function T3SidebarView({
         actions={actions}
       />
       {peek && peekThread ? (
-        <PeekCard thread={peekThread} peek={peek} now={Date.now()} repliedAt={replies.get(peekThread.key) ?? null} ui={ui} />
+        <PeekCard thread={peekThread} peek={peek} repliedAt={replies.get(peekThread.key) ?? null} ui={ui} />
       ) : null}
       {touch.view ? (
         <TouchDragContext.Provider value={null}>
