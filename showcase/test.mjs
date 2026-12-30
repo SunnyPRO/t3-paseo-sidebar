@@ -155,6 +155,7 @@ test("shelves stay docked, open, close and remember it", async (k) => {
 });
 test("opening a chat selects it", async (k) => {
   await k.row("done").click();
+  await k.wait();
   same(await k.page.evaluate(() => t3.opened), ["done"], "opened");
   same(await k.row("done").getAttribute("aria-selected"), "true", "selected");
 });
@@ -693,15 +694,10 @@ for (const [where, query] of [["mouse", "height=420"], ["phone app", "os=ios&hei
     same(await k.id("t3-sidebar-pinned-bar-status").innerText(), "2 working", "words");
     same(await bar.locator("xpath=..").locator('[data-testid="t3-sidebar-status-gradient-right"], [data-testid="t3-sidebar-edge"]').count(), 2, "gradient and edge");
     await k.page.screenshot({ path: `${shots}report/pinned-bar-${query.includes("ios") ? "phone" : "mouse"}.png`, clip: { x: 0, y: 0, width: query.includes("ios") ? 390 : 340, height: 420 } });
-    const more = k.id("t3-sidebar-working-pinned");
-    same(await more.count(), 0, "shown while Working is open");
-    await k.open("working");
-    same(await more.innerText(), "2 pinned", "on the closed heading");
-    await k.page.screenshot({ path: `${shots}report/working-closed-${query.includes("ios") ? "phone" : "mouse"}.png`, clip: { x: 0, y: 0, width: query.includes("ios") ? 390 : 340, height: 420 } });
-    await more.click();
+    await bar.click();
     await k.wait(900);
     same(await k.id("t3-sidebar-scroll").evaluate((n) => n.scrollTop), 0, "did not lead to the pinned chats");
-    same(await more.count(), 1, "the press opened Working");
+    same(await bar.count(), 0, "the bar stays while the pinned chats are in sight");
   }, query);
 }
 test("a workspace moves as one row", async (k) => {
@@ -814,6 +810,7 @@ test("drag: Escape, leaving the sidebar and a small move change nothing", async 
   same(await k.id("t3-sidebar-drag-ghost").count(), 0, "ghost left behind");
   same(await k.page.evaluate(() => [...document.querySelectorAll("[data-t3-row]")].filter((n) => n.style.transform || n.style.visibility).length), 0, "styles left behind");
   await k.row("ask").click();
+  await k.wait();
   same(await k.page.evaluate(() => t3.opened), ["ask"], "clicks work after a drag");
 });
 test("drag: Working chats sort among themselves, keep it, and pin", async (k) => {

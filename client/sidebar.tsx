@@ -950,8 +950,6 @@ export function T3SidebarView({
     ? (model?.threads.filter((thread) => thread.group?.id === groupMenu.groupId) ?? [])
     : [];
 
-  const scrollToPinned = () => inboxView.current?.scrollTo({ y: 0, animated: true });
-
   const renderShelf = (key: keyof CollapsedState, label: string, threads: readonly Thread[]) => {
     const visible = key === "settled" ? visibleSettled(threads) : threads;
     const hidden = threads.length - visible.length;
@@ -964,8 +962,6 @@ export function T3SidebarView({
           label={label}
           count={threads.length}
           replied={!isOpen(key) && hasReply(threads, replies)}
-          pinned={key === "working" && !isOpen(key) ? (filtered?.pinned.filter((thread) => thread.working).length ?? 0) : 0}
-          onPinned={scrollToPinned}
           dropTarget={key === "settled" && drag?.section === "settled"}
           open={isOpen(key)}
           toggle={() => toggleSection(key)}
@@ -1401,7 +1397,7 @@ export function T3SidebarView({
             flash={newestFlash(filtered.pinned, flashes)}
             replied={hasReply(filtered.pinned, replies)}
             motion={motion}
-            onPress={scrollToPinned}
+            onPress={() => inboxView.current?.scrollTo({ y: 0, animated: true })}
           />
         ) : null}
       </DragLandmark>

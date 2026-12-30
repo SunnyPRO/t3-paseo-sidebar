@@ -10,7 +10,6 @@ All notable changes to **T3 Paseo Sidebar** are recorded here.
 - A chat that works stays in its group instead of moving to Working.
 - A collapsed group hides all its chats, also the open one, and shows how many there are, their subagents together and their status. It is highlighted when the open chat is inside.
 - The bar for pinned chats out of view says in words how they are doing, such as “2 working”, and names those chats first.
-- While Working is closed, its heading says how many pinned chats work. Pressing that leads up to them.
 - On phones a pin only shows: hold the row for Pin and Unpin. **Tap a pin to unpin** brings the old way back.
 - The settings show their preview at the right, where it stays in sight while you scroll. In a narrow window or on a phone it is at the top.
 

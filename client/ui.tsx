@@ -432,13 +432,8 @@ export function SectionHeader({
   toggle,
   dropTarget = false,
   replied = false,
-  pinned = 0,
-  onPinned,
   testID,
 }: {
-  /** Chats that belong here too but list in Pinned; a press on their number leads there. */
-  pinned?: number;
-  onPinned?: () => void;
   /** A chat inside answered and went on working. */
   replied?: boolean;
   dropTarget?: boolean;
@@ -453,7 +448,7 @@ export function SectionHeader({
     <Pressable
       testID={testID}
       accessibilityRole="button"
-      accessibilityLabel={`${label}, ${count}${pinned > 0 ? `, and ${pinned} pinned` : ""}${replied ? ", new reply" : ""}`}
+      accessibilityLabel={`${label}, ${count}${replied ? ", new reply" : ""}`}
       accessibilityState={{ expanded: open }}
       aria-expanded={open}
       disabled={count === 0}
@@ -485,19 +480,6 @@ export function SectionHeader({
         <View testID="t3-sidebar-replied" {...webTitle("A chat in here replied and went on working")}>
           <Icon icon={statusIcons(ui.p.sidebar).replied} size={14} color={ui.p.successForeground} />
         </View>
-      ) : null}
-      {pinned > 0 ? (
-        <Pressable
-          testID="t3-sidebar-working-pinned"
-          accessibilityRole="button"
-          accessibilityLabel={`${pinned} pinned and working. Scroll up to them`}
-          onPress={onPinned}
-          {...webTitle(`${pinned} more ${pinned === 1 ? "works" : "work"} in Pinned`)}
-          style={({ pressed }) => ({ height: "100%", flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, opacity: pressed ? 0.6 : 1 })}
-        >
-          <Icon name="Pin" size={12} color={ui.p.infoForeground} />
-          <Text style={{ color: ui.p.infoForeground, fontSize: ui.font.small, lineHeight: ui.line.small, fontVariant: ["tabular-nums"] }}>{pinned} pinned</Text>
-        </Pressable>
       ) : null}
       <Text
         style={{
