@@ -1,9 +1,13 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Platform, Pressable, Text, View, type GestureResponderEvent } from "react-native";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, View, type GestureResponderEvent } from "react-native";
+import { Text } from "./text";
 import { Icon, ProjectIcon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { canSettle, formatElapsed, formatRelative, formatWakeShort } from "../shared/state";
 import { projectColor, projectMonogram } from "../shared/project-identity";
-import { providerId, backgroundText, subagentsLabel, subagentsText, type PullRequestInfo, type Thread } from "./model";
+import { useEverySecond } from "./second";
+import { Turning } from "./turning";
+import { StatusFade, StatusPicture, type StatusMark } from "./status-look";
+import { providerId, backgroundText, shownWork, subagentsLabel, subagentsText, type OpenTab, type PullRequestInfo, type Thread } from "./model";
 import { StateFlash, type Flash, type FlashMotion } from "./flash";
 import { machineIcon } from "../shared/machine";
 import { statusIcons, type StatusIcon } from "./status-icons";
@@ -60,17 +64,17 @@ export function ProjectMark({ thread, name, ui, gray = false }: { thread: Thread
       style={{
         width: 16,
         height: 16,
-        borderRadius: 4,
+        borderRadius: { square: 0, soft: 4, round: 8 }[ui.corners],
         alignItems: "center",
         justifyContent: "center",
         overflow: "hidden",
-        backgroundColor: withAlpha(color, 0.14),
+        backgroundColor: withAlpha(color, ui.own ? 0.3 : 0.14),
       }}
     >
       <Text
         numberOfLines={1}
         style={{
-          color,
+          color: ui.own ? ui.p.sidebarForeground : color,
           fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
           fontSize: 8.25,
           lineHeight: 16,
@@ -150,6 +154,18 @@ export function workingStart(thread: Thread): number {
   return thread.activityAt;
 }
 
+/** With a large mark the small one is left out; words over a picture in their own color take the usual text color. */
+const WordsContext = createContext<{ large: boolean; over: boolean }>({ large: false, over: false });
+
+const WORDS: Record<Preferences["statusLook"], { large: boolean; over: boolean }> = {
+  mark: { large: false, over: false },
+  row: { large: false, over: true },
+  "gradient-right": { large: false, over: true },
+  "gradient-left": { large: false, over: false },
+  "large-right": { large: true, over: true },
+  "large-left": { large: true, over: false },
+};
+
 function WorkingTimer({
   thread,
   ui,
@@ -167,20 +183,21 @@ function WorkingTimer({
   const textAt = (now: number) => (iconOnly ? "" : formatElapsed(repliedAt ?? start, now));
   // The text and not the time is kept, so a second that changes nothing on screen draws nothing.
   const [, setShown] = useState("");
-  useEffect(() => {
-    const timer = setInterval(() => setShown(textAt(Date.now())), 1000);
-    return () => clearInterval(timer);
-  });
+  useEverySecond(() => setShown(textAt(Date.now())));
   const now = Date.now();
   const elapsed = formatElapsed(start, now);
   const color = label === "Waiting" ? ui.p.secondaryLabel : ui.p.infoForeground;
-  // Still, as in T3 Code since August 2026: a mark that pulses forever keeps the screen redrawing.
-  const mark = (
-    <Icon
-      name={label === "Waiting" ? statusIcons(ui.p.sidebar).waiting : statusIcons(ui.p.sidebar).working}
-      size={14}
-      color={color}
-    />
+  // Still unless the settings say so, as in T3 Code since August 2026: a mark that moves keeps the screen redrawing.
+  const { large, over } = useContext(WordsContext);
+  const ink = over ? ui.p.sidebarForeground : color;
+  const mark = large ? null : (
+    <Turning>
+      <Icon
+        name={label === "Waiting" ? statusIcons(ui.p.sidebar).waiting : statusIcons(ui.p.sidebar).working}
+        size={14}
+        color={color}
+      />
+    </Turning>
   );
   if (repliedAt !== null) {
     // An answer you have not seen is the news; the turning icon still says it is working.
@@ -196,6 +213,7 @@ function WorkingTimer({
           color={ui.p.successForeground}
           ui={ui}
           iconOnly={iconOnly}
+          always
         />
         {mark}
       </View>
@@ -208,7 +226,7 @@ function WorkingTimer({
       <Text
         numberOfLines={1}
         style={{
-          color,
+          color: ink,
           fontSize: ui.font.small,
           lineHeight: ui.line.small,
           fontWeight: "500",
@@ -221,7 +239,7 @@ function WorkingTimer({
         <Text
           numberOfLines={1}
           style={{
-            color,
+            color: ink,
             fontSize: ui.font.small,
             lineHeight: ui.line.small,
             fontVariant: ["tabular-nums"],
@@ -241,15 +259,20 @@ function StatusLabel({
   color,
   ui,
   iconOnly,
+  always = false,
 }: {
   icon: StatusIcon;
+  /** Not what the large mark says. */
+  always?: boolean;
   label: string;
   color: string;
   ui: UI;
   iconOnly?: boolean;
 }) {
+  const { large, over } = useContext(WordsContext);
+  const ink = over ? ui.p.sidebarForeground : color;
   const mark =
-    typeof icon === "string" ? (
+    large && !always ? null : typeof icon === "string" ? (
       <Icon name={icon} size={14} color={color} />
     ) : (
       <Icon icon={icon} size={14} color={color} />
@@ -261,7 +284,7 @@ function StatusLabel({
       <Text
         numberOfLines={1}
         style={{
-          color,
+          color: ink,
           fontSize: ui.font.small,
           lineHeight: ui.line.small,
           fontWeight: "500",
@@ -436,9 +459,23 @@ function RowAction({
   );
 }
 
-/** T3 Code's pin: shows the chat is pinned, and unpins it. Stronger here than the project name. */
-function PinMark({ ui, title, onPress }: { ui: UI; title: string; onPress: () => void }) {
+/** Says that a chat or group is pinned. */
+export function PinIcon({ ui }: { ui: UI }) {
+  return (
+    <View testID="t3-sidebar-pinned" accessible accessibilityLabel="Pinned" pointerEvents="none">
+      <Icon name="Pin" size={13} color={ui.p.sidebarForeground} />
+    </View>
+  );
+}
+
+/**
+ * T3 Code's pin: shows the chat is pinned, and unpins it. Stronger here than the project name. Under a
+ * finger it is too easy to hit by mistake, so on phones it only shows, unless a
+ * setting says otherwise, and holding the row unpins.
+ */
+function PinMark({ ui, title, onPress }: { ui: UI; title: string; onPress: (() => void) | null }) {
   const [hover, setHover] = useState(false);
+  if (!onPress) return <PinIcon ui={ui} />;
   return (
     <Pressable
       testID="t3-sidebar-pin"
@@ -470,6 +507,10 @@ export type ThreadRowCallbacks = {
   openSnooze: (thread: Thread) => void;
   wake: (thread: Thread) => void;
   unpin: (thread: Thread) => void;
+  /** Opens or closes the list of running subagents under a chat. */
+  toggleWork: (thread: Thread) => void;
+  /** Goes to a terminal or other tab in the chat's workspace. */
+  openTab: (thread: Thread, tab: OpenTab) => void;
 };
 
 export type ThreadRowProps = {
@@ -495,12 +536,44 @@ export type ThreadRowProps = {
   last?: boolean;
   /** The group holds the open chat, so its rail is stronger. */
   groupActive?: boolean;
+  /** A line that belongs to the chat and moves with it. */
+  below?: React.ReactNode;
+  /** Another chat that would be settled along with it is not ready. */
+  settleBlocked?: boolean;
   /** Can be picked up and moved. */
   draggable?: boolean;
   callbacks: ThreadRowCallbacks;
 };
 
 /** A row draws again when something it shows changed; the clock alone counts only if its text did. */
+/** The state of a chat as its status label has it. Null for one with nothing new. */
+function statusMark(thread: Thread, ui: UI): StatusMark | null {
+  const { p } = ui;
+  const icons = statusIcons(p.sidebar);
+  const mark = (icon: StatusIcon, color: string, label: string, busy = false) => ({ icon, color, label, busy });
+  if (thread.lane === "settled" || thread.lane === "snoozed") return null;
+  if (thread.pendingInput === "approval") return mark(icons.approval, p.warningForeground, "Approval");
+  if (thread.pendingInput === "question") return mark(icons.input, p.indigo, "Input");
+  if (thread.error) return mark(icons.failed, p.errorForeground, "Failed");
+  if (thread.waiting) return mark(icons.waiting, p.secondaryLabel, "Waiting", true);
+  if (thread.working || thread.lane === "working") return mark(icons.working, p.infoForeground, "Working", true);
+  if (thread.finished) return mark(icons.done, p.successForeground, "Done");
+  return thread.attention ? mark(icons.needsYou, p.indigo, "Needs you") : null;
+}
+
+export function StatusEdge({ color, ui }: { color: string; ui: UI }) {
+  // Round corners curve away from it, so there it is shorter and further in.
+  const round = ui.corners === "round";
+  const end = round ? ui.radius - 5 : ui.corners === "square" ? 0 : 7;
+  return (
+    <View
+      testID="t3-sidebar-edge"
+      pointerEvents="none"
+      style={{ position: "absolute", left: round ? 4 : ui.corners === "square" ? 0 : 3, top: end, bottom: end, width: 3, borderRadius: ui.corners === "square" ? 0 : 2, backgroundColor: color }}
+    />
+  );
+}
+
 function sameRow(before: ThreadRowProps, after: ThreadRowProps): boolean {
   for (const key of Object.keys({ ...before, ...after }) as (keyof ThreadRowProps)[]) {
     if (key !== "now" && before[key] !== after[key]) return false;
@@ -520,6 +593,8 @@ export const ThreadRow = memo(function ThreadRow({
   last = false,
   groupActive = false,
   draggable = false,
+  settleBlocked = false,
+  below = null,
   flash = null,
   motion = "pulse",
   repliedAt = null,
@@ -605,6 +680,7 @@ export const ThreadRow = memo(function ThreadRow({
     </>
   );
 
+  const status = statusMark(thread, ui);
   const quickSlot = picking ? (
     <View testID={`t3-sidebar-check-${thread.agentId}`} style={{ width: 36, height: 28, alignItems: "center", justifyContent: "center" }}>
       <Icon name={marked ? "CircleCheck" : "Circle"} size={20} color={marked ? p.infoForeground : p.secondaryLabel} />
@@ -613,7 +689,11 @@ export const ThreadRow = memo(function ThreadRow({
     quickControls
   ) : (
     <>
-      <StatusTrailing thread={thread} ui={ui} now={resolvedNow} nested={nested} iconOnly={lines < 3} repliedAt={repliedAt} />
+      <StatusFade name={`words:${thread.key}`} id={status?.label ?? "none"}>
+        <WordsContext.Provider value={WORDS[show.statusLook]}>
+          <StatusTrailing thread={thread} ui={ui} now={resolvedNow} nested={nested} iconOnly={lines < 3} repliedAt={repliedAt} />
+        </WordsContext.Provider>
+      </StatusFade>
       {ui.compact ? (
         <RowAction
           ui={ui}
@@ -628,7 +708,7 @@ export const ThreadRow = memo(function ThreadRow({
 
   const surface = {
     marginHorizontal: 2,
-    marginVertical: lines < 3 ? 0 : 2,
+    marginVertical: show.cardRows ? 3 : lines < 3 ? 0 : 2,
     borderRadius: ui.radius,
     userSelect: "none",
     backgroundColor: marked
@@ -637,12 +717,22 @@ export const ThreadRow = memo(function ThreadRow({
       ? p.sidebarRowActive
       : hover
         ? p.sidebarRowHover
-        : "transparent",
+        : show.cardRows ? p.surfaceRaised : "transparent",
     // T3 Code only draws the inset hairline ring on light themes.
     borderWidth: 1,
     borderColor:
-      marked ? withAlpha(p.infoForeground, 0.45) : ui.light && (selected || hover) ? withAlpha(p.sidebarBorder, 0.7) : "transparent",
+      marked ? withAlpha(p.infoForeground, 0.45) : ui.light && (selected || hover) ? withAlpha(p.sidebarBorder, 0.7) : show.cardRows ? p.sidebarBorder : "transparent",
   } as const;
+  const rowHeight = lines === 3 ? (ui.compact ? 82 : 78) : lines === 2 ? (ui.compact ? 54 : 46) : ui.compact ? 44 : 36;
+  const edgeMark =
+    show.statusEdge || show.statusLook !== "mark" ? (
+      <StatusFade fill name={`picture:${thread.key}`} id={`${status?.label}:${show.statusLook}`}>
+        <StatusPicture look={show.statusLook} mark={status} height={rowHeight} ui={ui} />
+        {show.statusEdge && status ? <StatusEdge color={status.color} ui={ui} /> : null}
+      </StatusFade>
+    ) : null;
+  // All rows move with the setting, so titles stay in line.
+  const inset = { paddingLeft: show.statusEdge ? 13 : 9, paddingRight: 9 };
 
   const branch = thread.branch?.trim();
   const machineMark = show.showMachine ? (
@@ -776,7 +866,10 @@ export const ThreadRow = memo(function ThreadRow({
     </>
   );
   // One number: the subagents, or the background tasks when nothing else runs. The details tell both.
-  const { subagents, backgroundTasks } = thread;
+  // What the line under the chat counts is left out.
+  const listed = shownWork(thread, show);
+  const subagents = listed.subagents ? 0 : thread.subagents;
+  const backgroundTasks = listed.tasks ? 0 : thread.backgroundTasks;
   const agentMarks = !show.showAgents ? null : (
     <>
       {subagents > 0 || backgroundTasks > 0 ? (
@@ -799,14 +892,14 @@ export const ThreadRow = memo(function ThreadRow({
     </>
   );
   const pinMark = pinned ? (
-    <PinMark ui={ui} title={thread.title} onPress={() => callbacks.unpin(thread)} />
+    <PinMark ui={ui} title={thread.title} onPress={ui.compact && !show.tapToUnpin ? null : () => callbacks.unpin(thread)} />
   ) : null;
 
   const swipe: Swipe | undefined = !ui.compact
     ? undefined
     : settled
       ? { verb: "Restore", icon: "Undo2", color: "#426ae9", blocked: false, run: () => callbacks.restore(thread) }
-      : { verb: "Settle", icon: "Check", color: "#07835c", blocked: !canSettle(thread.agent).ok, run: () => callbacks.settle(thread) };
+      : { verb: "Settle", icon: "Check", color: "#07835c", blocked: settleBlocked || !canSettle(thread.agent).ok, run: () => callbacks.settle(thread) };
   // The outer box carries the drag key and, in a group, the connector to the heading.
   const frame = (row: React.ReactNode) => (
     <DragBox rowKey={thread.key} draggable={draggable} swipe={swipe} style={nested ? { paddingLeft: 20 } : undefined}>
@@ -835,6 +928,7 @@ export const ThreadRow = memo(function ThreadRow({
         </View>
       ) : null}
       {row}
+      {below}
     </DragBox>
   );
 
@@ -852,7 +946,8 @@ export const ThreadRow = memo(function ThreadRow({
       }}
         style={surface}
       >
-        <StateFlash flash={flash} motion={motion} ui={ui} />
+        {edgeMark}
+      <StateFlash flash={flash} motion={motion} ui={ui} />
         <Pressable
           testID={`t3-sidebar-row-${thread.agentId}`}
           accessibilityRole="button"
@@ -869,8 +964,8 @@ export const ThreadRow = memo(function ThreadRow({
           style={({ pressed }) => ({
             height: lines === 2 ? (ui.compact ? 54 : 46) : ui.compact ? 44 : 36,
             justifyContent: "center",
-            paddingHorizontal: 9,
-            opacity: pressed ? 0.78 : busy && !nested && !lit ? 0.7 : 1,
+            ...inset,
+            opacity: pressed ? 0.78 : busy && !nested && !lit && !ui.own ? 0.7 : 1,
           })}
         >
           <View style={{ height: lines === 2 ? 22 : 28, flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -937,6 +1032,7 @@ export const ThreadRow = memo(function ThreadRow({
       }}
       style={surface}
     >
+      {edgeMark}
       <StateFlash flash={flash} motion={motion} ui={ui} />
       <Pressable
         testID={`t3-sidebar-row-${thread.agentId}`}
@@ -952,9 +1048,9 @@ export const ThreadRow = memo(function ThreadRow({
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         style={({ pressed }) => ({
-          paddingHorizontal: 9,
+          ...inset,
           paddingVertical: ui.compact ? 9 : 7,
-          opacity: pressed ? 0.78 : busy && !lit ? 0.7 : 1,
+          opacity: pressed ? 0.78 : busy && !lit && !ui.own ? 0.7 : 1,
         })}
       >
         {/* Line 1: project icon, project name, pin, and the status/hover slot. */}

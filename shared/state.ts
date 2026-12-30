@@ -1,3 +1,4 @@
+import type { SubagentWork } from "./subagents.ts";
 /**
  * Pure state, lane and snooze logic for T3 Paseo Sidebar.
  *
@@ -11,7 +12,7 @@ export const STATE_KEY = "t3-sidebar.state";
 /** Why a chat was settled by itself, so one you bring back is not settled again for the same reason. */
 export const AUTO_KEY = "t3-sidebar.auto";
 export const LEGACY_SETTLED_KEY = "thread-inbox.settled";
-export const STATE_VERSION = 1 as const;
+const STATE_VERSION = 1 as const;
 
 export type AttentionSignature = {
   /** `<reason>@<attentionTimestamp>` while Paseo raises attention, else null. */
@@ -59,7 +60,7 @@ export type AttentionSource = {
   waitingOn?: number | null;
   backgroundWork?: { count?: number | null; runningCount?: number | null } | null;
   /** Workflows and provider subagents that run in this chat. Added by the sidebar, see `subagents.ts`. */
-  subagentWork?: { count: number; more: boolean } | null;
+  subagentWork?: SubagentWork | null;
   lastError?: string | null;
   activeTurn?: { startedAt?: string | null } | null;
 };
@@ -168,7 +169,7 @@ export function isError(agent: AttentionSource): boolean {
 }
 
 /** Background work, workflows or subagents the agent is currently waiting on. */
-export function waitingCount(agent: AttentionSource): number {
+function waitingCount(agent: AttentionSource): number {
   const subagents = agent.subagentWork?.count ?? 0;
   if (typeof agent.waitingOn === "number" && agent.waitingOn > 0) return agent.waitingOn + subagents;
   const background = agent.backgroundWork;
@@ -234,7 +235,7 @@ function isNewerTimestamp(stored: string | null, current: string | null): boolea
  * refreshes, renames, metadata writes, reads and completed background work are not events.
  * A newer user prompt is an event; heartbeats and scheduled turns do not move it.
  */
-export function newEventSince(
+function newEventSince(
   stored: AttentionSignature,
   current: AttentionSignature,
 ): NewEvent | null {
@@ -314,7 +315,7 @@ export function makeSettledRecord(agent: AttentionSource, at: string): SettledRe
   return { at, sig: attentionSignature(agent) };
 }
 
-export function makeSnoozedRecord(
+function makeSnoozedRecord(
   agent: AttentionSource,
   at: string,
   until: string | null,
@@ -409,12 +410,12 @@ function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-export function formatClock(ms: number): string {
+function formatClock(ms: number): string {
   const date = new Date(ms);
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
-export function formatWeekday(ms: number): string {
+function formatWeekday(ms: number): string {
   return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(ms).getDay()] ?? "";
 }
 

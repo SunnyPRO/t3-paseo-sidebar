@@ -2,6 +2,42 @@
 
 All notable changes to **T3 Paseo Sidebar** are recorded here.
 
+## 2.2.0 - 2026-12-30
+
+### Changed for everyone
+
+- **Match Paseo** follows any Paseo theme. Under one that is not T3 Code's, the sidebar takes that theme's own colors instead of T3 Code's black or white. For the look from before, choose **T3 Code** under **Colors**.
+- A chat that works stays in its group instead of moving to Working.
+- A collapsed group hides all its chats, also the open one, and shows how many there are, their subagents together and their status. It is highlighted when the open chat is inside.
+- The bar for pinned chats out of view says in words how they are doing, such as “2 working”, and names those chats first.
+- While Working is closed, its heading says how many pinned chats work. Pressing that leads up to them.
+- On phones a pin only shows: hold the row for Pin and Unpin. **Tap a pin to unpin** brings the old way back.
+- The settings show their preview at the right, where it stays in sight while you scroll. In a narrow window or on a phone it is at the top.
+
+### New, off until you turn it on
+
+- **Needs you**: a bell beside the search counts the chats that wait for an answer or approval or have failed, on all machines, and shows only those.
+- **Group by workspace**: one group of everything open in a workspace: its chats, terminals, files, browsers and other tabs. A tap goes there.
+- **Inside the first chat**: the same without a heading. The first chat opens as usual, the line under it opens to the rest, and settling, snoozing, pinning or moving that chat takes the others along.
+- **Show subagents** and **Show background tasks**: a line under a chat opens to the names of what runs in it and how long each has run.
+- **Style**: T3 Code, Calm, Colorful or Compact set corners, cards, row size, status and motion in one go. Your own mix is kept.
+- **Status look**: a chat's status can color its whole row, be a gradient on the right or left, or a large mark cut off by the edge.
+- **Moving status**, with a Fast and a Smooth animation. It never moves with reduced motion.
+- **Colored edge**, **Cards**, square or round corners, and a rounded font (Apple's own where the app can use it, otherwise the bundled Nunito; not in the Android app).
+- The themes Paper, Terminal and High contrast, for the sidebar only.
+
+### New for everyone
+
+- **Next chat that needs you**: Alt+Shift+N, or the Command Center. Change the keys under Settings → Shortcuts.
+- A pinned group shows a pin on its heading.
+
+### Faster and fixed
+
+- A changed chat goes straight into the list instead of loading all chats of that machine again.
+- Nothing counts seconds while the phone's sidebar is closed.
+- The number of background tasks leaves out scheduled heartbeats.
+- When the last chat leaves a group, the sidebar also forgets whether that group was open. It waits ten seconds, so Undo brings the group back as it was.
+
 ## 2.1.1 - 2026-12-28
 
 - A chat whose reply ended while a workflow or Claude's own subagents still run now shows Waiting, stays in Working and cannot be settled by accident. Before, it looked finished.

@@ -39,13 +39,35 @@ export function openedGroup(rootAgentId: string, title: string): ThreadGroup | n
   return name && /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? { id, name } : null;
 }
 
+/** Remembered open or closed headings and work lists whose group, project or chat is gone. */
+export function goneToggles(
+  toggled: readonly string[],
+  threads: readonly { key: string; projectKey: string; group: ThreadGroup | null; inside?: string | null }[],
+): string[] {
+  const live = new Set(
+    threads.flatMap(({ key, projectKey, group, inside }) => [
+      `work:${key}`,
+      `project:${projectKey}`,
+      ...(group ? [group.id, `snoozed:${group.id}`, `settled:${group.id}`] : []),
+      ...(inside ? [`inside:${inside}`, `snoozed:inside:${inside}`, `settled:inside:${inside}`] : []),
+    ]),
+  );
+  return toggled.filter((key) => !live.has(key));
+}
+
+/** The group of all that is open in one workspace, named after its first chat. */
+export function workspaceGroup(workspaceId: string, title: string): ThreadGroup | null {
+  const id = `workspace-${workspaceId}`;
+  const name = cleanGroupName(title);
+  return name && /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? { id, name } : null;
+}
+
 export type Cluster<T> = { group: ThreadGroup | null; members: T[] };
 
 /** Gathers each group at its first member's place; ungrouped chats keep theirs. */
 export function clusterByGroup<T>(
   items: readonly T[],
   groupOf: (item: T) => ThreadGroup | null,
-  groupsFirst = false,
 ): Cluster<T>[] {
   const clusters: Cluster<T>[] = [];
   const byId = new Map<string, Cluster<T>>();
@@ -60,7 +82,5 @@ export function clusterByGroup<T>(
     clusters.push(cluster);
     if (group) byId.set(group.id, cluster);
   }
-  if (!groupsFirst) return clusters;
-  // T3 Code's active inbox lists every group before the single chats.
-  return [...clusters.filter((c) => c.group), ...clusters.filter((c) => !c.group)];
+  return clusters;
 }

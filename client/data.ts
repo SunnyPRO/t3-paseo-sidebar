@@ -1,3 +1,5 @@
+import { applyChanges, type HostChange } from "./live";
+import { useOpenTabs } from "./open-tabs";
 import { Platform } from "react-native";
 import { GROUP_KEY, NO_GROUP, optsOutOfGroup, type ThreadGroup } from "../shared/groups";
 import { ORDER_KEY, type OrderSection } from "../shared/order";
@@ -35,7 +37,7 @@ import {
   wokeState,
   type ThreadState,
 } from "../shared/state";
-import { applySubagentUpdate, mayRunSubagents, runningSubagents, type SubagentIndex, type SubagentUpdate } from "../shared/subagents";
+import { applySubagentUpdate, mayRunSubagents, runningSubagents, type RunningSubagent, type SubagentIndex, type SubagentUpdate } from "../shared/subagents";
 import {
   autoSettleReason,
   buildThreadModel,
@@ -44,7 +46,6 @@ import {
   sameValue,
   type HostDirectory,
   type RawEntry,
-  type RawAgent,
   type Thread,
   type ThreadModel,
   type WorkspaceInfo,
@@ -53,7 +54,9 @@ import {
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 10;
 const REFRESH_DEBOUNCE_MS = 750;
-const BACKSTOP_REFETCH_MS = 30_000;
+/** The live changes keep the list right; this only catches one that got lost. */
+const BACKSTOP_REFETCH_MS = 120_000;
+const APPLY_DEBOUNCE_MS = 300;
 const REALTIME_CLOCK_MS = 30_000;
 const SUBAGENT_DEBOUNCE_MS = 250;
 
@@ -61,7 +64,7 @@ type PaseoClient = ReturnType<typeof getPaseoClient>;
 type AgentEntry = Awaited<ReturnType<PaseoClient["agents"]["list"]>>["entries"][number];
 type WorkspaceEntry = Awaited<ReturnType<PaseoClient["workspaces"]["list"]>>["entries"][number];
 
-export type DirectoryData = {
+type DirectoryData = {
   hosts: readonly HostDirectory[];
   failedHosts: readonly string[];
 };
@@ -215,27 +218,30 @@ function toRawEntry(entry: AgentEntry): RawEntry {
  * A workspace that runs while none of its chats does: an agent in a terminal can be why. Paseo tells
  * plugins which terminals exist but not what they do, so with one open the reason stays unknown.
  */
-async function markTerminals(api: PaseoClient, entries: readonly RawEntry[], workspaces: Map<string, WorkspaceInfo>) {
+async function findTerminals(api: PaseoClient, { entries, workspaces }: Pick<HostDirectory, "entries" | "workspaces">): Promise<ReadonlySet<string>> {
   const busy = new Set(entries.flatMap(({ agent }) => (agent.status === "running" && !agent.background ? [agent.workspaceId] : [])));
-  await Promise.all(
+  const found = await Promise.all(
     [...workspaces.values()]
       .filter((info) => info.status === "running" && !busy.has(info.id))
-      .map(async (info) => {
-        const list = await api.terminals.list({ workspaceId: info.id }).catch(() => null);
-        if (!list || list.entries.length > 0) workspaces.set(info.id, { ...info, mayBeTerminal: true });
+      .map(async ({ id }) => {
+        const list = await api.terminals.list({ workspaceId: id }).catch(() => null);
+        return !list || list.entries.length > 0 ? [id] : [];
       }),
   );
+  return new Set(found.flat());
 }
 
 /** Workspaces per host that were quiet since the subagent feed opened: the feed names all that starts after. */
 const quietSince = new Map<string, Set<string>>();
-function markKnown(serverId: string, workspaces: Map<string, WorkspaceInfo>) {
-  const quiet = quietSince.get(serverId);
-  if (!quiet) return;
-  for (const [id, info] of workspaces) {
-    if (!mayRunSubagents(info.status)) quiet.add(id);
-    if (quiet.has(id)) workspaces.set(id, { ...info, subagentsKnown: true });
-  }
+function markWorkspaces(directory: HostDirectory, terminals: ReadonlySet<string>): HostDirectory {
+  const quiet = quietSince.get(directory.serverId);
+  const workspaces = new Map(
+    [...directory.workspaces].map(([id, { mayBeTerminal: _terminal, subagentsKnown: _known, ...info }]) => {
+      if (!mayRunSubagents(info.status)) quiet?.add(id);
+      return [id, { ...info, ...(terminals.has(id) ? { mayBeTerminal: true } : null), ...(quiet?.has(id) ? { subagentsKnown: true } : null) }] as const;
+    }),
+  );
+  return { ...directory, workspaces };
 }
 
 async function loadHost(host: HostScope): Promise<HostDirectory> {
@@ -263,16 +269,15 @@ async function loadHost(host: HostScope): Promise<HostDirectory> {
       if (info) workspaceMap.set(info.id, info);
     }
   }
-  const entries = agents.entries.map(toRawEntry);
-  await markTerminals(api, entries, workspaceMap);
-  markKnown(host.serverId, workspaceMap);
-  return {
+  const directory = {
     serverId: host.serverId,
     label: host.label,
-    entries,
+    entries: agents.entries.map(toRawEntry),
     workspaces: workspaceMap,
     activeWorkspaceIds,
+    ...(agents.truncated ? { partial: true } : {}),
   };
+  return markWorkspaces(directory, await findTerminals(api, directory));
 }
 
 // ---------------------------------------------------------------------------
@@ -306,13 +311,33 @@ function retainShared(queryClient: QueryClient, key: string, start: () => () => 
   };
 }
 
-function observeHost(api: PaseoClient, invalidate: () => void): () => void {
+function agentChange(payload: Record<string, unknown>): HostChange | null {
+  if (payload.kind === "remove" && typeof payload.agentId === "string") return { kind: "agent-gone", id: payload.agentId };
+  const agent = payload.kind === "upsert" ? asAgentRecord(payload.agent) : {};
+  if (typeof agent.id !== "string") return null;
+  return { kind: "agent", agent: agent as RawEntry["agent"], project: payload.project as RawEntry["project"] | undefined };
+}
+
+function workspaceChange(payload: Record<string, unknown>, serverId: string): HostChange | null {
+  if (payload.kind === "remove" && typeof payload.id === "string") return { kind: "workspace-gone", id: payload.id };
+  const entry = payload.workspace as WorkspaceEntry;
+  const info = payload.kind === "upsert" ? workspaceInfoOf(entry, serverId, null) : null;
+  return info && { kind: "workspace", info, archiving: isArchivedWorkspace(entry) };
+}
+
+function observeHost(api: PaseoClient, serverId: string, changed: (change: HostChange) => void, invalidate: () => void): () => void {
   const lifetime = new AbortController();
   let stopped = false;
   const subscriptions = new Set<{
     unsubscribe: () => void;
     release: () => Promise<void>;
   }>();
+
+  const read = (message: unknown, changeOf: (payload: Record<string, unknown>) => HostChange | null) => {
+    const change = changeOf(asAgentRecord(asAgentRecord(message).payload));
+    if (change) changed(change);
+    else invalidate();
+  };
 
   const attachAgents = async () => {
     const { subscription } = await api.agents.list({
@@ -327,7 +352,7 @@ function observeHost(api: PaseoClient, invalidate: () => void): () => void {
       return;
     }
     subscriptions.add({
-      unsubscribe: subscription.subscribe({ snapshot: invalidate, update: invalidate }),
+      unsubscribe: subscription.subscribe({ snapshot: invalidate, update: (message) => read(message, agentChange) }),
       release: subscription.release,
     });
   };
@@ -344,7 +369,7 @@ function observeHost(api: PaseoClient, invalidate: () => void): () => void {
       return;
     }
     subscriptions.add({
-      unsubscribe: subscription.subscribe({ snapshot: invalidate, update: invalidate }),
+      unsubscribe: subscription.subscribe({ snapshot: invalidate, update: (message) => read(message, (payload) => workspaceChange(payload, serverId)) }),
       release: subscription.release,
     });
   };
@@ -371,14 +396,14 @@ function observeHost(api: PaseoClient, invalidate: () => void): () => void {
 }
 
 // Running workflows and subagents by host, then by chat. Shared by the launcher badge and the sidebar.
-const subagents = { counts: new Map() as ReadonlyMap<string, ReadonlyMap<string, number>>, listeners: new Set<() => void>() };
+const subagents = { running: new Map() as ReadonlyMap<string, ReadonlyMap<string, readonly RunningSubagent[]>>, listeners: new Set<() => void>() };
 const subscribeSubagents = (listener: () => void) => {
   subagents.listeners.add(listener);
   return () => void subagents.listeners.delete(listener);
 };
-function setSubagentCounts(serverId: string, counts: ReadonlyMap<string, number>): boolean {
-  if (sameValue(subagents.counts.get(serverId) ?? new Map(), counts)) return false;
-  subagents.counts = new Map(subagents.counts).set(serverId, counts);
+function setSubagents(serverId: string, running: ReadonlyMap<string, readonly RunningSubagent[]>): boolean {
+  if (sameValue(subagents.running.get(serverId) ?? new Map(), running)) return false;
+  subagents.running = new Map(subagents.running).set(serverId, running);
   for (const listener of [...subagents.listeners]) listener();
   return true;
 }
@@ -389,7 +414,7 @@ function observeSubagents(api: PaseoClient, serverId: string, invalidate: () => 
   let opened = false;
   // They often start together: one new count for all of them.
   const publish = createDebouncedInvalidator(() => {
-    if (setSubagentCounts(serverId, runningSubagents(index))) invalidate();
+    if (setSubagents(serverId, runningSubagents(index))) invalidate();
   }, SUBAGENT_DEBOUNCE_MS);
   const apply = (next: SubagentIndex) => {
     if (next === index) return;
@@ -415,7 +440,7 @@ function observeSubagents(api: PaseoClient, serverId: string, invalidate: () => 
     publish.cancel();
     unsubscribe();
     quietSince.delete(serverId);
-    setSubagentCounts(serverId, new Map());
+    setSubagents(serverId, new Map());
     void feed.release().catch((error: unknown) => console.error("[t3-sidebar] subagent observation cleanup failed", error));
   };
 }
@@ -481,17 +506,20 @@ function sharedModel(input: ModelInput): ThreadModel {
   return model;
 }
 
-export type SidebarModel = {
+type SidebarModel = {
   data: DirectoryData | undefined;
   model: ThreadModel | null;
   prefs: Preferences;
   now: number;
   loading: boolean;
+  /** Every chat of every machine is in the model, so one that is missing is gone. */
+  complete: boolean;
   error: string | null;
   refetch: () => void;
 };
 
 export function useSidebarModel(): SidebarModel {
+  const machines = useHosts();
   const onlineHosts = useKept(useOnlineHosts());
   const queryClient = useQueryClient();
 
@@ -505,18 +533,59 @@ export function useSidebarModel(): SidebarModel {
       }
       return retainShared(queryClient, serverId, () => {
         const queryKey = directoryKey(serverId);
-        const debounced = createDebouncedInvalidator(() => {
-          if (!focusManager.isFocused()) return;
+        const loading = () => queryClient.isFetching({ queryKey }) > 0;
+        let missed = false;
+        const reload = createDebouncedInvalidator(() => {
+          if (!focusManager.isFocused()) return void (missed = true);
           // A load that already runs may have read the host before this change.
-          if (queryClient.isFetching({ queryKey }) > 0) return debounced.invalidate();
+          if (loading()) return reload.invalidate();
+          changes = [];
           void queryClient.invalidateQueries({ queryKey });
         }, REFRESH_DEBOUNCE_MS);
-        const stop = observeHost(api, debounced.invalidate);
-        const stopSubagents = observeSubagents(api, serverId, debounced.invalidate);
-        const backstop = setInterval(() => debounced.invalidate(), BACKSTOP_REFETCH_MS);
+        // A change brings the whole chat along, so it goes straight into the list.
+        let changes: HostChange[] = [];
+        let applying = false;
+        const apply = createDebouncedInvalidator(async () => {
+          if (!focusManager.isFocused()) {
+            changes = [];
+            missed = true;
+            return;
+          }
+          if (applying) return apply.invalidate();
+          const batch = changes;
+          changes = [];
+          const base = queryClient.getQueryData<HostDirectory>(queryKey);
+          const next = base && !loading() ? applyChanges(base, batch) : null;
+          if (!next) return reload.invalidate();
+          applying = true;
+          const terminals = await findTerminals(api, next).catch(() => null);
+          applying = false;
+          if (stopped) return;
+          if (!terminals || loading()) return reload.invalidate();
+          // From the list as it is now: you may have moved a chat meanwhile.
+          queryClient.setQueryData<HostDirectory>(queryKey, (now) => {
+            const applied = now && applyChanges(now, batch);
+            return applied ? markWorkspaces(applied, terminals) : now;
+          });
+        }, APPLY_DEBOUNCE_MS);
+        let stopped = false;
+        const stop = observeHost(api, serverId, (change) => {
+          changes.push(change);
+          apply.invalidate();
+        }, reload.invalidate);
+        const stopSubagents = observeSubagents(api, serverId, apply.invalidate);
+        const backstop = setInterval(() => reload.invalidate(), BACKSTOP_REFETCH_MS);
+        const stopFocus = focusManager.subscribe((focused) => {
+          if (!focused || !missed) return;
+          missed = false;
+          reload.invalidate();
+        });
         return () => {
+          stopped = true;
           clearInterval(backstop);
-          debounced.cancel();
+          stopFocus();
+          reload.cancel();
+          apply.cancel();
           stopSubagents();
           stop();
         };
@@ -559,11 +628,12 @@ export function useSidebarModel(): SidebarModel {
     [subagentRefs],
   );
 
+  const openTabs = useOpenTabs();
   const now = useSyncExternalStore(subscribeClock, () => clock.now, () => clock.now);
-  const subagentCounts = useSyncExternalStore(subscribeSubagents, () => subagents.counts, () => subagents.counts);
+  const runningNow = useSyncExternalStore(subscribeSubagents, () => subagents.running, () => subagents.running);
   const model = useMemo(
-    () => (data ? sharedModel({ hosts: data.hosts, preferences: prefs, now, subagentKeys, subagentCounts }) : null),
-    [data, prefs, now, subagentKeys, subagentCounts],
+    () => (data ? sharedModel({ hosts: data.hosts, preferences: prefs, now, subagentKeys, runningSubagents: runningNow, openTabs }) : null),
+    [data, prefs, now, subagentKeys, runningNow, openTabs],
   );
 
   // Schedule the next clock change exactly when the nearest snooze wakes, otherwise
@@ -597,6 +667,7 @@ export function useSidebarModel(): SidebarModel {
     prefs,
     now,
     loading,
+    complete: hosts.length === machines.length && failedHosts.length === 0 && !hosts.some((host) => host.partial),
     error: failure && hosts.length === 0 ? (failure instanceof Error ? failure.message : String(failure)) : null,
     refetch,
   };

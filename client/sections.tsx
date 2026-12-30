@@ -3,16 +3,19 @@ import type { Preferences } from "../shared/preferences";
 import { clusterByGroup, type ThreadGroup } from "../shared/groups";
 import type { Flash, FlashMotion } from "./flash";
 import type { GroupSection } from "./group";
-import type { Thread } from "./model";
+import { byAge, shownWork, type Thread } from "./model";
+import { TabRows } from "./tab-rows";
 import { ThreadRow, type ThreadRowCallbacks } from "./row";
+import { WorkList } from "./work-list";
 import type { UI } from "./ui";
 
 export type ListCluster = {
   key: string;
   /** Null for a single chat. */
   heading: { id: string; name: string; group: ThreadGroup | null; toggleKey: string; open: boolean } | null;
+  /** Set when the chats list inside the first one, which is then also the first in `members`. */
+  inside: { toggleKey: string; open: boolean } | null;
   members: readonly Thread[];
-  /** A closed group keeps the open chat's row, so you can see where you are. */
   shown: readonly Thread[];
 };
 
@@ -22,8 +25,6 @@ export function listClusters(
   threads: readonly Thread[],
   options: {
     byProject: boolean;
-    /** The chat that is open now. */
-    openKey: string | null;
     /** `start` is how the heading begins, before anyone touches it. */
     isOpen: (toggleKey: string, start: boolean) => boolean;
   },
@@ -36,8 +37,9 @@ export function listClusters(
     return {
       key: `group:${section}:${id}`,
       heading: { id, name, group, toggleKey, open },
+      inside: null,
       members,
-      shown: open ? members : members.filter((thread) => thread.key === options.openKey),
+      shown: open ? members : [],
     };
   };
   if (section === "active" && options.byProject) {
@@ -49,23 +51,35 @@ export function listClusters(
       headed(`project:${key}`, members[0]?.projectName ?? "No project", members, null),
     );
   }
+  const place = (id: string, chats: readonly Thread[]): ListCluster => {
+    const members = [...chats].sort(byAge);
+    const toggleKey = `${section === "snoozed" || section === "settled" ? `${section}:` : ""}inside:${id}`;
+    const nothing = members.length === 1 && members[0]!.openTabs.length === 0;
+    const open = options.isOpen(toggleKey, false);
+    return { key: `inside:${section}:${id}`, heading: null, inside: nothing ? null : { toggleKey, open }, members, shown: open ? members : members.slice(0, 1) };
+  };
   // A chat and the chats it opened need a heading only where two of them are listed.
   const lone = new Set<string>();
   const listed = new Map<string, number>();
-  for (const { group } of threads) if (group) listed.set(group.id, (listed.get(group.id) ?? 0) + 1);
+  for (const { group, openTabs } of threads) if (group) listed.set(group.id, (listed.get(group.id) ?? 0) + 1 + openTabs.length);
   for (const thread of threads) {
     if (thread.opened && listed.get(thread.group!.id) === 1) lone.add(thread.key);
   }
-  return clusterByGroup(
-    threads,
-    (thread) => (lone.has(thread.key) ? null : thread.group),
-    section === "active",
-  ).map(({ group, members }) =>
-    group
-      ? headed(group.id, group.name, members, group)
-      : { key: members[0]!.key, heading: null, members, shown: members },
+  const clusters = clusterByGroup(threads, (thread) =>
+    thread.inside ? { id: `inside:${thread.inside}`, name: "" } : lone.has(thread.key) ? null : thread.group,
+  ).map(({ group, members }): ListCluster =>
+    members[0]!.inside
+      ? place(members[0]!.inside, members)
+      : group
+        ? headed(group.id, group.name, members, group)
+        : { key: members[0]!.key, heading: null, inside: null, members, shown: members },
   );
+  // T3 Code's active inbox lists every group before the single chats.
+  return section === "active" ? [...clusters.filter((c) => c.heading), ...clusters.filter((c) => !c.heading)] : clusters;
 }
+
+/** Remembers an open list of running work beside the open groups. */
+export const workKey = (thread: Thread) => `work:${thread.key}`;
 
 export function SectionRows({
   threads,
@@ -82,11 +96,29 @@ export function SectionRows({
   replies,
   marked,
   picking = false,
+  hideTabs = false,
+  openWork = [],
   motion,
   callbacks,
+  hideWork = false,
+  below,
+  settleBlocked = false,
+  tabsOf,
 }: {
+  /** The line for the whole workspace lists it. */
+  hideWork?: boolean;
+  /** That line. */
+  below?: React.ReactNode;
+  /** Another chat in the workspace keeps these from being settled. */
+  settleBlocked?: boolean;
+  /** Chats whose tabs list here, when it is not these. */
+  tabsOf?: readonly Thread[];
+  /** `workKey` of the chats whose list of running work is open. */
+  openWork?: readonly string[];
   marked: ReadonlySet<string>;
   picking?: boolean;
+  /** A drag moves only chats, so the rows between them step aside. */
+  hideTabs?: boolean;
   replies: ReadonlyMap<string, number>;
   flashes: ReadonlyMap<string, Flash>;
   motion: FlashMotion;
@@ -102,6 +134,8 @@ export function SectionRows({
   variant?: "card" | "slim";
   callbacks: ThreadRowCallbacks;
 }) {
+  const holders = tabsOf ?? threads;
+  const tabs = nested && !hideTabs && holders.some(({ openTabs }) => openTabs.length > 0);
   return (
     <View>
       {threads.length === 0
@@ -116,9 +150,23 @@ export function SectionRows({
               ui={ui}
               variant={variant}
               nested={nested}
-              last={index === threads.length - 1}
+              last={index === threads.length - 1 && !tabs}
               groupActive={groupActive}
               draggable={draggable}
+              settleBlocked={settleBlocked}
+              below={
+                !hideWork && Object.values(shownWork(thread, show)).includes(true) ? (
+                  <WorkList
+                    show={show}
+                    thread={thread}
+                    open={openWork.includes(workKey(thread))}
+                    now={now}
+                    ui={ui}
+                    onToggle={() => callbacks.toggleWork(thread)}
+                    onOpenChat={() => callbacks.openThread(thread)}
+                  />
+                ) : below
+              }
               flash={flashes.get(thread.key)}
               marked={marked.has(thread.key)}
               picking={picking}
@@ -127,6 +175,7 @@ export function SectionRows({
               callbacks={callbacks}
             />
           ))}
+      {tabs ? <TabRows threads={holders} active={groupActive} ui={ui} onOpen={callbacks.openTab} /> : null}
     </View>
   );
 }

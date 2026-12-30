@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Animated, Platform, Text, View } from "react-native";
+import { Animated, Platform, View } from "react-native";
+import { Text } from "./text";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import { machineIcon } from "../shared/machine";
 import { backgroundText, providerId, subagentsText, type Thread } from "./model";
@@ -82,7 +83,7 @@ export function HoverCard({
         backgroundColor: p.surfaceOverlay,
         borderColor: p.border,
         borderWidth: 1,
-        borderRadius: ui.radius + 2,
+        borderRadius: ui.outerRadius,
         shadowColor: "#000",
         shadowOpacity: 0.25,
         shadowRadius: 16,

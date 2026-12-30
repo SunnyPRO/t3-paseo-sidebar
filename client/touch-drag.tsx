@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Animated, Dimensions, Easing, Platform, Text, View, type GestureResponderEvent, type ScrollView, type ViewProps, type ViewStyle } from "react-native";
+import { Animated, Dimensions, Easing, Platform, View, type GestureResponderEvent, type ScrollView, type ViewProps, type ViewStyle } from "react-native";
+import { Text } from "./text";
 import {
   blockOf, canDrag, listFor, resolveDrop, slotsFor, slotTop, staysPut,
   type DragRow, type DragSource, type DropTarget, type Place, type Slot,

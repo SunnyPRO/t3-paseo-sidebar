@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { T3_THEMES } from "../shared/t3-palettes.ts";
-import { isLightColor, resolveT3Theme, withPalette } from "../shared/t3-theme.ts";
+import { OWN_THEMES } from "../shared/own-palettes.ts";
+import { contrast, isLightColor } from "../shared/color.ts";
+import { resolveT3Theme, withPalette } from "../shared/t3-theme.ts";
 
 function paseoThemeFor(theme: (typeof T3_THEMES)[number], appearance: "light" | "dark"): PluginTheme {
   const p = theme[appearance];
@@ -70,28 +72,53 @@ test("resolves every T3 theme contribution back to its exact palette", () => {
   }
 });
 
-test("other Paseo themes fall back to T3 Code without breaking colors", () => {
-  const paseoDark = {
+const darkStatus = { statusSuccess: "#6cb17b", statusWarning: "#c09664", statusDanger: "#d8847b" };
+const dark = (sidebar: string, surface0: string, surface1: string, surface2: string, foregroundMuted: string, accent: string, foreground = "#fafafa", accentForeground = "#ffffff") =>
+  ({ sidebar, colors: { surface0, surface1, surface2, border: "#ffffff0d", foreground, foregroundMuted, accent, accentForeground, ...darkStatus } });
+/** Paseo's built-in themes, with the sidebar color it does not pass to plugins. */
+const PASEO: Record<string, { sidebar: string; colors: PluginTheme["colors"] }> = {
+  light: {
+    sidebar: "#f4f4f5",
     colors: {
-      surface0: "#1c1c22",
-      surface1: "#24242c",
-      surface2: "#2c2c36",
-      border: "#3a3a45",
-      foreground: "#f2f2f5",
-      foregroundMuted: "#a0a0ad",
-      accent: "#7c6cff",
-      accentForeground: "#ffffff",
-      statusSuccess: "#34d399",
-      statusWarning: "#fbbf24",
-      statusDanger: "#f87171",
+      surface0: "#ffffff", surface1: "#fafafa", surface2: "#f4f4f5", border: "#0000000f", foreground: "#1a1a1e", foregroundMuted: "#71717a",
+      accent: "#20744A", accentForeground: "#ffffff", statusSuccess: "#3e704a", statusWarning: "#7b5d39", statusDanger: "#9d433b",
     },
-  } satisfies Pick<PluginTheme, "colors">;
-  const resolved = resolveT3Theme(paseoDark);
-  assert.equal(resolved.matched, false);
-  assert.equal(resolved.id, "t3-code");
-  assert.equal(resolved.appearance, "dark");
-  assert.equal(resolved.palette.sidebar, "#000000");
-  assert.equal(resolved.palette.sidebarRowHover, "#131313");
+  },
+  paseo: dark("#141716", "#181B1A", "#1E2120", "#272A29", "#A1A5A4", "#20744A"),
+  zinc: dark("#131316", "#18181b", "#1f1f22", "#27272a", "#a1a1aa", "#e4e4e7", "#fafafa", "#18181b"),
+  midnight: dark("#121420", "#161820", "#1c1e27", "#252731", "#9a9db0", "#3b6fcf"),
+  claude: dark("#1a1918", "#1f1f1e", "#262523", "#2f2d2b", "#ada9a5", "#d97757"),
+  ghostty: dark("#21252d", "#282c34", "#2f333d", "#383c48", "#c8ccd8", "#3570e0"),
+  nikus: dark("#222222", "#222222", "#262626", "#2f2e2c", "#9b968c", "#e1cd81", "#dad7cb", "#1e1d1b"),
+};
+const TEXT_ROLES = ["sidebarForeground", "secondaryLabel", "infoForeground", "successForeground", "warningForeground", "errorForeground", "indigo"] as const;
+const SURFACES = ["sidebar", "sidebarRowActive", "sidebarRowHover", "surfaceRaised"] as const;
+
+test("every other Paseo theme gives the sidebar its own colors, all readable", () => {
+  for (const [name, { sidebar, colors }] of Object.entries(PASEO)) {
+    const { id, matched, appearance, palette: p } = resolveT3Theme({ colors });
+    assert.deepEqual([id, matched, appearance], ["paseo", false, name === "light" ? "light" : "dark"]);
+    assert.equal(p.sidebar, sidebar, name);
+    assert.equal(p.sidebarForeground, colors.foreground, name);
+    assert.equal(p.accent, colors.accent.toLowerCase(), name);
+    assert.match(p.border, /^#[0-9a-f]{6}$/, name);
+    assert.equal(new Set([p.sidebar, p.sidebarRowHover, p.sidebarRowActive]).size, 3, name);
+    for (const role of TEXT_ROLES) for (const surface of SURFACES) {
+      assert.ok(contrast(p[role], p[surface]) >= 4.5, `${name} ${role} on ${surface}: ${contrast(p[role], p[surface]).toFixed(2)}`);
+    }
+    assert.ok(contrast(p.focus, p.sidebar) >= 3, `${name} focus`);
+  }
+});
+
+test("a theme from another plugin gets Paseo's default sidebar, and broken colors give T3 Code's", () => {
+  const colors = { ...PASEO.ghostty!.colors, foregroundMuted: "#abb2bf" };
+  assert.equal(resolveT3Theme({ colors }).palette.sidebar, "#282c34");
+  assert.equal(resolveT3Theme({ colors: { ...colors, surface1: "tomato" } }).palette, T3_THEMES[0]!.dark);
+});
+
+test("T3 Code's colors can still be chosen under any Paseo theme", () => {
+  assert.equal(resolveT3Theme(withPalette({ colors: PASEO.paseo!.colors }, "t3-code")).palette, T3_THEMES[0]!.dark);
+  assert.equal(resolveT3Theme(withPalette({ colors: PASEO.light!.colors }, "t3-code")).palette, T3_THEMES[0]!.light);
 });
 
 test("theme matching tolerates case and whitespace in host colors", () => {
@@ -119,5 +146,27 @@ test("a chosen palette resolves to itself on any Paseo theme, in Paseo's light o
       assert.deepEqual([resolved, shown, matched], [id, appearance, true]);
     }
     assert.equal(withPalette(base, "auto"), base);
+  }
+});
+
+test("own themes can be chosen under any Paseo theme, and one-sided ones keep their side", () => {
+  for (const { id } of OWN_THEMES) {
+    for (const appearance of ["light", "dark"] as const) {
+      const shown = resolveT3Theme(withPalette(paseoThemeFor(T3_THEMES[0]!, appearance), id));
+      assert.deepEqual([shown.id, shown.own, shown.appearance], [id, true, id === "paper" ? "light" : id === "terminal" ? "dark" : appearance]);
+    }
+  }
+});
+
+test("all text of the own themes is readable on every surface it is drawn on", () => {
+  for (const theme of OWN_THEMES) {
+    for (const p of [theme.light, theme.dark]) {
+      if (!p) continue;
+      for (const role of TEXT_ROLES) {
+        for (const surface of SURFACES) {
+          assert.ok(contrast(p[role], p[surface]) >= 4.5, `${theme.name} ${role} on ${surface}: ${contrast(p[role], p[surface]).toFixed(2)}`);
+        }
+      }
+    }
   }
 });

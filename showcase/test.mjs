@@ -206,6 +206,36 @@ test("a snoozed chat comes back when it needs you", async (k) => {
   await k.wait(1100);
   ok((await k.list()).inbox.includes("snooze-1"), "stayed snoozed");
 });
+for (const [where, query] of [["phone browser", "compact=1"], ["phone app", "os=ios"]]) {
+  test(`${where}: a tap on a pin opens the chat, holding the row unpins, and a pinned group has a pin`, async (k) => {
+    const middle = async (locator) => {
+      const box = await k.box(locator);
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    same(await k.id("t3-sidebar-pin").count(), 0, "pins that unpin");
+    await k.page.touchscreen.tap(...(await middle(k.row("release").locator('[data-testid="t3-sidebar-pinned"]'))));
+    await k.wait(500);
+    ok((await k.state("release")).pinned, "a tap unpinned");
+    same(await k.page.evaluate(() => t3.opened), ["release"], "the tap did not open the chat");
+    await k.touch.hold(k.row("release"));
+    await k.touch.send("touchEnd", k.at.y);
+    await k.wait(400);
+    await k.pick("Unpin chat");
+    ok(!(await k.state("release")).pinned, "still pinned");
+    await k.touch.hold(k.id(SPEED));
+    await k.touch.send("touchEnd", k.at.y);
+    await k.wait(400);
+    await k.pick("Pin group");
+    const heading = k.id("t3-sidebar-group-pinned-g-speed");
+    const mark = heading.locator('[data-testid="t3-sidebar-pinned"]');
+    same(await mark.count(), 1, "pin on the group");
+    await k.id("t3-sidebar-scroll").evaluate((n) => (n.scrollTop = 0));
+    await k.page.touchscreen.tap(...(await middle(mark)));
+    await k.wait(300);
+    same([await heading.getAttribute("aria-expanded"), await mark.count()], ["false", 1], "a tap on the group's pin");
+    await k.page.screenshot({ path: `${shots}${where.replace(" ", "-")}-pin.png` });
+  }, query);
+}
 test("pin from the menu, unpin from the pin", async (k) => {
   await k.menu("dark", "Pin chat");
   same((await k.list()).inbox[0], "dark", "newest pin on top");
@@ -287,7 +317,42 @@ test("a closed group shows count, pull requests and its status", async (k) => {
   ok((await k.id(SPEED).getAttribute("aria-label")).includes("Done"), "status");
   await k.id("t3-sidebar-group-active-opened-models").click();
   await k.wait(80);
-  ok((await k.list()).inbox.includes("models"), "the open chat stays visible");
+  ok(!(await k.list()).inbox.includes("models"), "the open chat hides with the others");
+});
+test("work stays in its group; a collapsed one hides all and shows chats, subagents and status", async (k) => {
+  const read = async (heading) => ({
+    label: (await heading.getAttribute("aria-label")).replace(/^[^,]*, /, ""),
+    count: (await heading.locator('[data-testid="t3-sidebar-heading-count"]').innerText()).trim(),
+    subagents: await heading.locator('[data-testid="t3-sidebar-heading-subagents"]').allInnerTexts(),
+    status: await heading.locator('[data-testid="t3-sidebar-heading-status"]').count(),
+  });
+  const run = (chat, patch) => k.page.evaluate(([c, p]) => t3.host.update(c, p), [chat, patch]).then(() => k.wait(1150));
+  const away = () => k.page.mouse.move(330, 5).then(() => k.wait(100));
+  await run("speed-2", { status: "running", waitingOn: 3 });
+  let list = await k.list();
+  ok(list.inbox.includes("speed-2") && !list.working.includes("speed-2"), "work left the group");
+  same(await read(k.id(SPEED)), { label: "2", count: "2", subagents: [], status: 0 }, "open: the rows tell it");
+  await k.groupMenu(SPEED, "Pin group");
+  await run("speed-1", { waitingOn: 6, attentionReason: null, requiresAttention: false });
+  const pinned = k.id("t3-sidebar-group-pinned-g-speed");
+  await k.row("speed-2").click();
+  await pinned.click();
+  await away();
+  list = await k.list();
+  ok(!["speed-1", "speed-2"].some((id) => [...list.inbox, ...list.working].includes(id)), "a chat shows outside the collapsed group");
+  same(await read(pinned), { label: "pinned, 2, Working, 9 subagents and workflows running", count: "2", subagents: ["9"], status: 1 }, "collapsed");
+  await k.page.screenshot({ path: `${shots}group-work.png`, clip: { x: 0, y: 40, width: 340, height: 330 } });
+  // One chat unpinned: it stays, as long as another one pins the group.
+  await pinned.click();
+  await k.menu("speed-2", "Unpin chat");
+  ok((await k.list()).inbox.includes("speed-2"), "unpinned work left the group");
+  await k.menu("speed-1", "Unpin chat");
+  list = await k.list();
+  ok(list.inbox.includes("#active-g-speed") && list.inbox.includes("speed-2") && !list.working.includes("speed-2"), "an unpinned group lost its work");
+  // Out of the group it is a Working chat like any other.
+  await k.menu("speed-2", "Change group…");
+  await k.pick("Remove from group");
+  ok((await k.list()).working.includes("speed-2"), "ungrouped work is not under Working");
 });
 test("group menu: pin, unpin, snooze, wake, settle, reopen", async (k) => {
   await k.groupMenu(SPEED, "Pin group");
@@ -442,6 +507,286 @@ test("drag: out of the group a chat was opened into, and it stays out", async (k
   const { inbox } = await k.list();
   ok(inbox.indexOf("model-b") > inbox.indexOf("db-2"), "still listed in the group");
 });
+for (const [where, query, touch] of [["mouse", "", false], ["phone browser", "compact=1", true], ["phone app", "os=ios", true]]) {
+  test(`${where}: dragging the last chat out of a group leaves nothing of it`, async (k) => {
+    const heading = k.id("t3-sidebar-group-active-g-db");
+    const out = async (chat, to) => {
+      if (touch) await k.touch.hold(k.row(chat));
+      else await k.lift(k.row(chat));
+      await (touch ? k.touch : k).to(await to());
+      await (touch ? k.touch : k).drop();
+      await k.wait(300);
+    };
+    // Rows and headings from top to bottom, with the free space above each.
+    const gaps = () =>
+      k.page.evaluate(() => {
+        const boxes = [...document.querySelectorAll('[data-testid="t3-sidebar-scroll"] [data-t3-row]')]
+          .filter((n) => !n.dataset.t3Row.startsWith("label:"))
+          .map((n) => n.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+        return Math.max(...boxes.slice(1).map((box, at) => Math.round(box.top - boxes[at].bottom)));
+      });
+    const usual = await gaps();
+    const below = async () => (await k.box(k.row("approve"))).y + 20;
+    await out("db-1", below);
+    same(await k.group("db-1"), null, "db-1 is still in the group");
+    ok(await heading.isVisible(), "the group went with one chat left");
+    await out("db-2", below);
+    same(await k.group("db-2"), null, "db-2 is still in the group");
+    for (const chat of ["db-1", "db-2"]) ok(!("t3-sidebar.group" in (await k.agent(chat)).metadata), `${chat} keeps a group entry`);
+    const { inbox } = await k.list();
+    ok(!inbox.includes("#active-g-db"), `heading left: ${inbox}`);
+    same(inbox.filter((key) => key.startsWith("db-")).length, 2, "chats listed");
+    ok((await gaps()) <= usual, `a gap is left: ${await gaps()}, usually ${usual}`);
+    same(await k.page.locator('[data-testid*="g-db"]').count(), 0, "parts of the group left");
+    same(await k.page.locator('[data-testid="t3-sidebar-drag-ghost"], [data-testid^="t3-sidebar-lifted"]').count(), 0, "the lifted chat left");
+    same(await k.page.evaluate(() => [...document.querySelectorAll("[data-t3-row]")].filter((n) => /translateY\((?!0px)/.test(n.style.transform) || n.style.visibility || n.style.opacity === "0").length), 0, "styles left");
+    await k.page.screenshot({ path: `${shots}${where.replace(" ", "-")}-emptied.png` });
+    await k.undo();
+    await k.wait(300);
+    same(await k.group("db-2"), "Database migration timeouts", "Undo");
+    ok(await heading.isVisible(), "Undo did not bring the heading back");
+  }, query);
+}
+for (const [where, query] of [["mouse", ""], ["phone app", "os=ios"]]) {
+  test(`${where}: Group by workspace lists chats, terminals and other tabs, and opens them`, async (k) => {
+    const heading = k.id("t3-sidebar-group-active-workspace-ws-done");
+    const tabs = () => k.id("t3-sidebar-tab").evaluateAll((all) => all.map((n) => n.getAttribute("aria-label")));
+    same([await heading.count(), (await tabs()).length], [0, 0], "on without being asked");
+    await k.page.evaluate(() => t3.host.setPreferences({ workspaceGroups: true }));
+    await k.wait(400);
+    const all = await tabs();
+    same([...all].sort(), ["Browser: localhost:3000", "File: cart.ts", "Terminal: npm run dev", "Terminal: tail -f api.log"], "tabs");
+    ok((await k.list()).inbox.includes("done"), "the chat left its group");
+    same(await heading.getAttribute("aria-label"), "Fix cart total rounding, 1 chat · 3 other tabs", "heading");
+    await heading.scrollIntoViewIfNeeded();
+    await k.page.screenshot({ path: `${shots}${where.replace(" ", "-")}-workspace.png` });
+    const tap = async (label) => {
+      await k.page.locator(`[aria-label="${label}"]`).click();
+      await k.wait(400);
+    };
+    await tap("Terminal: npm run dev");
+    await tap("File: cart.ts");
+    same(await k.page.evaluate(() => [t3.opened, t3.host.focused]), [["terminal:dev", "workspace:ws-done"], ["t2"]], "opened");
+    await heading.click();
+    await k.wait(200);
+    same((await tabs()).length, 1, "tabs of a closed group");
+    await heading.click();
+    // A second terminal shows by itself, and a closed one goes.
+    await k.page.evaluate(() => t3.host.setTerminals([{ id: "x", hostId: "h2", workspace: "ws-dark", title: "zsh", isScript: true }]));
+    await k.wait(300);
+    same((await tabs()).sort(), ["Browser: localhost:3000", "File: cart.ts", "Script: zsh"], "after closing and opening");
+    ok((await k.list()).inbox.includes("#active-workspace-ws-dark"), "no group for the new terminal");
+    same(await k.page.evaluate(() => [...t3.missingIcons]), [], "icons that do not exist");
+    await k.page.evaluate(() => t3.host.setPreferences({ workspaceGroups: false }));
+    await k.wait(300);
+    same([await heading.count(), (await tabs()).length], [0, 0], "left after switching off");
+  }, `tabs=1&${query}`);
+}
+for (const [where, query] of [["mouse", ""], ["phone app", "os=ios"]]) {
+  const phone = query !== "";
+  test(`${where}: a workspace opens under its first chat, and Settle takes all of it`, async (k) => {
+    const line = k.id("t3-sidebar-inside-done");
+    await k.page.evaluate(() => {
+      t3.host.update("done", { createdAt: "2020-01-01T00:00:00.000Z" });
+      t3.host.update("ask", { workspaceId: "ws-done", createdAt: "2022-01-01T00:00:00.000Z" });
+      t3.host.update("docs", { workspaceId: "ws-done", createdAt: "2021-01-01T00:00:00.000Z" });
+    });
+    await k.wait(900);
+    same(await line.count(), 0, "on without being asked");
+    await k.page.evaluate(() => t3.host.setPreferences({ workspaceChats: true }));
+    await k.wait(500);
+    same([await k.row("ask").count(), await k.row("docs").count(), await line.getAttribute("aria-expanded")], [0, 0, "false"], "closed at first");
+    const label = await line.getAttribute("aria-label");
+    ok(/^2 chats · /.test(label) && label.includes("1 terminal") && label.includes("1 file") && label.endsWith(", Input"), `line: ${label}`);
+    await line.scrollIntoViewIfNeeded();
+    await k.page.screenshot({ path: `${shots}${where.replace(" ", "-")}-inside-closed.png` });
+    await k.row("done").click();
+    await k.wait(400);
+    same(await k.page.evaluate(() => t3.opened), ["done"], "the chat opens itself");
+    same(await k.row("ask").count(), 0, "opening the chat opened the list");
+    await line.click();
+    await k.wait(300);
+    const { inbox } = await k.list();
+    same(inbox.slice(inbox.indexOf("done"), inbox.indexOf("done") + 3), ["done", "docs", "ask"], "inside, oldest first");
+    same(await k.id("t3-sidebar-tab").count(), 3, "tabs");
+    await k.page.screenshot({ path: `${shots}${where.replace(" ", "-")}-inside-open.png` });
+    await k.row("docs").click();
+    await k.wait(400);
+    same(await k.page.evaluate(() => t3.opened.at(-1)), "docs", "a chat inside opens");
+    // "ask" waits for an answer, so nothing may settle.
+    const settle = async () => {
+      if (phone) {
+        await k.id("t3-sidebar-more-done").click();
+        await k.pick("Settle all 3 chats");
+      } else {
+        await k.row("done").hover();
+        await k.id("t3-sidebar-primary-done").click();
+      }
+      await k.wait(500);
+    };
+    await settle();
+    same((await k.state("done")).settled ?? null, null, "settled over an open question");
+    same(await k.page.evaluate(() => JSON.stringify(t3.toasts).includes("Another chat in this workspace")), true, "no word on why");
+    await k.page.evaluate(() => t3.host.update("ask", { pendingPermissions: [], requiresAttention: false, attentionReason: null }));
+    await k.wait(900);
+    await settle();
+    for (const chat of ["done", "docs", "ask"]) ok((await k.state(chat)).settled, `${chat} did not settle`);
+    ok((await k.page.locator("body").innerText()).includes("and 2 more chats"), "the undo bar does not name all");
+    await k.undo();
+    await k.wait(300);
+    for (const chat of ["done", "docs", "ask"]) ok(!(await k.state(chat)).settled, `${chat} stayed settled`);
+    await k.page.evaluate(() => t3.host.setPreferences({ workspaceChats: false }));
+    await k.wait(300);
+    same([await line.count(), await k.row("ask").count(), await k.id("t3-sidebar-tab").count()], [0, 1, 0], "left after switching off");
+  }, `tabs=1&${query}`);
+  test(`${where}: Needs you leaves only the chats that wait, and the shortcut goes through them`, async (k) => {
+    const button = k.id("t3-sidebar-needs-you");
+    same(await button.count(), 0, "on without being asked");
+    await k.page.evaluate(() => t3.host.setPreferences({ needsYouButton: true }));
+    await k.wait(300);
+    const label = await button.getAttribute("aria-label");
+    await button.click();
+    await k.wait(300);
+    const rows = async () => Object.values(await k.list()).flat().filter((key) => !key.startsWith("#")).sort();
+    const needed = [...new Set(await rows())];
+    ok(needed.includes("ask") && needed.includes("approve") && !needed.includes("done"), `listed: ${needed}`);
+    ok(label.startsWith(`Needs you: ${needed.length} chat`), `count: ${label}`);
+    await k.page.screenshot({ path: `${shots}${where.replace(" ", "-")}-needs-you.png` });
+    const seen = [];
+    for (let i = 0; i <= needed.length; i += 1) {
+      await k.page.evaluate(() => t3.next());
+      await k.wait(phone ? 450 : 120);
+      seen.push(await k.page.evaluate(() => t3.opened.at(-1)));
+    }
+    same([...seen.slice(0, -1)].sort(), needed, "each once");
+    same(seen.at(-1), seen[0], "around again");
+    // The one you are answering stays while it is open.
+    const open = seen.at(-1);
+    await k.page.evaluate((id) => t3.host.update(id, { pendingPermissions: [], requiresAttention: false, attentionReason: null, status: "idle", lastError: null }), open);
+    await k.wait(900);
+    ok((await rows()).includes(open), "the open chat vanished");
+    await k.page.evaluate(() => t3.next());
+    await k.wait(500);
+    ok(!(await rows()).includes(open), "an answered chat stayed");
+    await button.click();
+    await k.wait(200);
+    ok((await rows()).includes("done"), "all chats are not back");
+  }, query);
+}
+for (const [where, query] of [["mouse", "height=420"], ["phone app", "os=ios&height=420"]]) {
+  test(`${where}: the bar for pinned chats says which of them work`, async (k) => {
+    await k.page.evaluate(() => {
+      const at = new Date().toISOString();
+      const pinned = { "t3-sidebar.state": { v: 1, pinned: { at } } };
+      const busy = { status: "running", activeTurn: { turnId: "t", startedAt: at }, pendingPermissions: [], requiresAttention: false, attentionReason: null, metadata: pinned };
+      t3.host.update("done", { ...busy, createdAt: "2020-01-01T00:00:00.000Z" });
+      t3.host.update("ask", { ...busy, workspaceId: "ws-done", createdAt: "2022-01-01T00:00:00.000Z" });
+      t3.host.setPreferences({ workspaceChats: true, statusLook: "gradient-right", statusEdge: true, turningMarks: true });
+    });
+    await k.wait(1000);
+    await k.id("t3-sidebar-scroll").evaluate((n) => (n.scrollTop = 700));
+    await k.wait(400);
+    const bar = k.id("t3-sidebar-pinned-bar");
+    const label = await bar.getAttribute("aria-label");
+    ok(/^2 pinned above: (Fix cart total rounding|Pick a date library)/.test(label), `names: ${label}`);
+    ok(label.includes(". 2 working"), `status: ${label}`);
+    same(await k.id("t3-sidebar-pinned-bar-status").innerText(), "2 working", "words");
+    same(await bar.locator("xpath=..").locator('[data-testid="t3-sidebar-status-gradient-right"], [data-testid="t3-sidebar-edge"]').count(), 2, "gradient and edge");
+    await k.page.screenshot({ path: `${shots}report/pinned-bar-${query.includes("ios") ? "phone" : "mouse"}.png`, clip: { x: 0, y: 0, width: query.includes("ios") ? 390 : 340, height: 420 } });
+    const more = k.id("t3-sidebar-working-pinned");
+    same(await more.count(), 0, "shown while Working is open");
+    await k.open("working");
+    same(await more.innerText(), "2 pinned", "on the closed heading");
+    await k.page.screenshot({ path: `${shots}report/working-closed-${query.includes("ios") ? "phone" : "mouse"}.png`, clip: { x: 0, y: 0, width: query.includes("ios") ? 390 : 340, height: 420 } });
+    await more.click();
+    await k.wait(900);
+    same(await k.id("t3-sidebar-scroll").evaluate((n) => n.scrollTop), 0, "did not lead to the pinned chats");
+    same(await more.count(), 1, "the press opened Working");
+  }, query);
+}
+test("a workspace moves as one row", async (k) => {
+  await k.page.evaluate(() => {
+    t3.host.update("done", { createdAt: "2020-01-01T00:00:00.000Z" });
+    t3.host.update("ask", { workspaceId: "ws-done", createdAt: "2022-01-01T00:00:00.000Z" });
+    t3.host.setPreferences({ workspaceChats: true });
+  });
+  await k.wait(900);
+  await k.id("t3-sidebar-inside-done").click();
+  await k.wait(200);
+  await k.lift(k.row("done"));
+  same([await k.row("ask").count(), await k.id("t3-sidebar-tab").count()], [0, 0], "the inside is in the way of a drag");
+  await k.to((await k.box(k.row("approve"))).y + 10);
+  const lines = await k.page.evaluate(() => {
+    const at = (id) => document.querySelector(`[data-testid="${id}"]`);
+    return at("t3-sidebar-inside-done").closest("[data-t3-row]") === at("t3-sidebar-row-done").closest("[data-t3-row]");
+  });
+  ok(lines, "the line does not move with its chat");
+  await k.page.screenshot({ path: `${shots}inside-drag.png` });
+  await k.drop();
+  let { inbox } = await k.list();
+  same(inbox.slice(inbox.indexOf("done"), inbox.indexOf("done") + 3), ["done", "ask", "approve"], "above the other chat, with its inside");
+  await k.menu("done", "Pin chat");
+  await k.wait(300);
+  ({ inbox } = await k.list());
+  ok(inbox.indexOf("ask") === inbox.indexOf("done") + 1, `the inside did not follow into Pinned: ${inbox}`);
+}, "tabs=1");
+test("settings: a style sets several options, and My own mix brings yours back", async (k) => {
+  const style = k.page.locator('[aria-label="Style"]');
+  const own = style.getByText("My own mix");
+  const pick = async (name) => (await style.getByText(name).click(), await k.wait(200));
+  const prefs = () => k.page.evaluate(() => t3.host.preferences());
+  same(await own.count(), 0, "a mix without one");
+  await k.page.evaluate(() => t3.host.setPreferences({ corners: "square", palette: "ocean" }));
+  await k.wait(200);
+  same(await own.count(), 1, "a changed option is not a mix");
+  await pick("Colorful");
+  await k.page.screenshot({ path: `${shots}style-colorful.png` });
+  let now = await prefs();
+  same([now.corners, now.statusLook, now.palette], ["round", "gradient-right", "ocean"], "Colorful");
+  await pick("My own mix");
+  now = await prefs();
+  same([now.corners, now.statusLook, now.cardRows], ["square", "mark", false], "my own");
+}, "settings=1");
+test("Group by workspace: a chat can leave its group, and dragging leaves nothing behind", async (k) => {
+  await k.page.evaluate(() => t3.host.setPreferences({ workspaceGroups: true }));
+  await k.wait(300);
+  await k.lift(k.row("ask"));
+  await k.to((await k.box(k.row("done"))).y + 6);
+  same(await k.id("t3-sidebar-tab").count(), 0, "tabs in the way of a drag");
+  await k.drop();
+  same(await k.group("ask"), "Fix cart total rounding", "joined");
+  same(await k.id("t3-sidebar-tab").count(), 4, "tabs back");
+  await k.undo();
+  same(await k.group("ask"), null, "Undo");
+  await k.menu("done", "Change group…");
+  await k.pick("Remove from group");
+  same((await k.agent("done")).metadata["t3-sidebar.group"], { id: "none" }, "stays out");
+  same(await k.id("t3-sidebar-group-active-workspace-ws-done").count(), 0, "heading left");
+}, "tabs=1");
+test("Group by workspace: a machine that cannot list terminals does not break the others", async (k) => {
+  await k.page.evaluate(() => t3.host.setPreferences({ workspaceGroups: true }));
+  await k.wait(400);
+  same((await k.id("t3-sidebar-tab").evaluateAll((all) => all.map((n) => n.textContent))).sort(), ["cart.ts", "localhost:3000", "npm run dev"], "tabs");
+}, "tabs=1&oldhost=h3");
+for (const [name, query, kept] of [["is forgotten", "", false], ["is kept while a machine is away", "offline=h1", true]]) {
+  test(`the closed state of an emptied group ${name}`, async (k) => {
+    const heading = k.id("t3-sidebar-group-active-g-db");
+    const stored = () => k.page.evaluate(() => JSON.parse(localStorage.getItem("t3-sidebar:toggled-groups")));
+    await heading.click();
+    await k.id(SPEED).click();
+    await k.wait(100);
+    const both = await stored();
+    ok(both.includes("g-db") && both.includes("g-speed"), `not remembered: ${both}`);
+    await k.groupMenu("t3-sidebar-group-active-g-db", "Ungroup chats");
+    same(await heading.count(), 0, "heading left");
+    await k.undo();
+    ok(!(await k.list()).inbox.includes("db-1"), "Undo opened the closed group");
+    await k.groupMenu("t3-sidebar-group-active-g-db", "Ungroup chats");
+    await k.wait(10_800);
+    const later = await stored();
+    same([later.includes("g-db"), later.includes("g-speed")], [kept, true], "remembered afterwards");
+  }, query);
+}
 test("drag: a heading moves the whole group", async (k) => {
   await k.lift(k.id("t3-sidebar-group-active-g-db"));
   await k.to((await k.box(k.id(SPEED))).y - 14);
@@ -533,7 +878,7 @@ for (const motion of ["Blink", "Pulse", "Wave"]) {
     same(await flashing(k).evaluateAll((n) => n.map((e) => e.dataset.testid)), [`t3-sidebar-flash-${motion.toLowerCase()}-done`], "one row in the color of Done");
     const look = () => flashing(k).first().evaluate((n) => { const s = getComputedStyle(n.firstElementChild); return s.opacity + s.transform; });
     const frames = new Set();
-    for (let index = 0; index < 8; index += 1) {
+    for (let index = 0; index < 30 && frames.size <= 2; index += 1) {
       frames.add(await look());
       await k.wait(70);
     }
@@ -728,6 +1073,42 @@ test("pinned chats scrolled away show a bar that leads back", async (k) => {
   await k.wait(700);
   same([await k.id("t3-sidebar-scroll").evaluate((n) => n.scrollTop), await bar.count()], [0, 0], "back at the top");
 });
+test("settings: the preview stays in sight beside the settings, above them in a narrow page", async (k) => {
+  await k.page.setViewportSize({ width: 1300, height: 700 });
+  await k.wait(200);
+  const preview = await k.box(k.id("t3-sidebar-preview"));
+  const first = k.page.getByRole("switch", { name: "Cards" });
+  ok((await k.box(first)).x < preview.x && preview.x + preview.width <= 1300, "not at the right");
+  const last = k.page.getByRole("switch", { name: /^Settle when the pull request/ });
+  await last.scrollIntoViewIfNeeded();
+  await k.wait(200);
+  const after = await k.box(k.id("t3-sidebar-preview"));
+  ok(after.y >= 0 && after.y + after.height <= 700, `out of sight: ${JSON.stringify(after)}`);
+  await k.page.screenshot({ path: `${shots}settings-beside.png` });
+}, "settings=only&page=1000");
+test("rounded font: the bundled one draws where the system has none", async (k) => {
+  const width = () => k.row("release").getByText("Prepare the 4.2 release").evaluate((n) => {
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    return range.getBoundingClientRect().width;
+  });
+  const fonts = () => k.page.evaluate(() => [...document.fonts].filter((f) => f.family.includes("T3 Sidebar Rounded")).map((f) => f.status));
+  const usual = await width();
+  same(await fonts(), [], "loaded without being asked");
+  await k.page.evaluate(() => t3.host.setPreferences({ roundedFont: true }));
+  await k.wait(300);
+  same((await fonts()).filter((status) => status === "loaded").length > 0, true, "not loaded");
+  ok((await width()) !== usual, "looks the same");
+  await k.page.screenshot({ path: `${shots}rounded.png` });
+});
+test("phone: a setting brings back unpinning with a tap on the pin", async (k) => {
+  await k.page.evaluate(() => t3.host.setPreferences({ tapToUnpin: true }));
+  await k.wait(150);
+  await k.row("release").locator('[data-testid="t3-sidebar-pin"]').click();
+  await k.wait();
+  ok(!(await k.state("release")).pinned, "still pinned");
+  same(await k.page.evaluate(() => t3.opened), [], "opened the chat");
+}, "os=ios");
 test("preview: follows the settings, plays the motion, and cannot be pressed", async (k) => {
   const preview = k.id("t3-sidebar-preview");
   const flip = (label) => k.page.getByRole("switch", { name: label }).click({ force: true }).then(() => k.wait(120));
@@ -750,7 +1131,7 @@ test("preview: follows the settings, plays the motion, and cannot be pressed", a
   const moving = preview.locator('[data-testid^="t3-sidebar-flash-"]');
   same(await moving.count(), 0, "moves by itself");
   await k.page.getByText("Wave", { exact: true }).click();
-  await k.wait(100);
+  await k.wait(1400);
   same(await moving.evaluateAll((n) => n.map((e) => e.dataset.testid)), ["t3-sidebar-flash-wave-done"], "plays the choice");
   const color = () => preview.evaluate((n) => getComputedStyle(n).backgroundColor);
   const before = await color();
@@ -972,6 +1353,203 @@ test("a chat waits while its workflow or subagents run, and counts them", async 
   await workspace("dark", { status: "running", terminals: [{ id: "t" }] });
   ok(!(await working("dark")), "waits for a terminal");
 });
+for (const query of ["", "compact=1&width=390"]) test(`Show subagents: a chat opens to its running workflows and subagents ${query}`, async (k) => {
+  const feed = (id, status, about) => k.page.evaluate((args) => t3.host.subagent(...args), ["docs", id, status, about]);
+  const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  if (!(await k.list()).working.length) await k.open("working");
+  await k.page.evaluate(() => t3.host.updateWorkspace("docs", { status: "running" }));
+  await feed("w1", "running", { title: "Workflow", description: "Review the release plan", createdAt: ago(3) });
+  await feed("s1", "running", { title: "Explore", description: "Find the old links", createdAt: ago(1) });
+  await k.wait(1150);
+  const line = k.id("t3-sidebar-work-docs");
+  const items = k.id("t3-sidebar-work-item");
+  same(await line.count(), 0, "shown while the setting is off");
+  await k.page.evaluate(() => t3.host.setPreferences({ showSubagents: true }));
+  await k.wait(200);
+  same((await line.innerText()).trim(), "2+ subagents and workflows", "line");
+  same(await items.count(), 0, "starts open");
+  same(await k.row("docs").locator('[data-testid="t3-sidebar-tasks"]').count(), 0, "counted twice");
+  await line.click();
+  same((await items.allInnerTexts()).map((text) => text.split("\n")[0]), ["Review the release plan", "Find the old links"], "names");
+  same(await k.id("t3-sidebar-work-more").count(), 1, "maybe more");
+  await k.id("t3-sidebar-layout").screenshot({ path: `${shots}work-list-${query ? "phone" : "desktop"}.png` });
+  await feed("w1", "completed");
+  await k.wait(1150);
+  same(await items.count(), 1, "an ended one stays");
+  await line.click();
+  same(await items.count(), 0, "does not close");
+}, query);
+for (const query of ["", "compact=1&width=390"]) test(`Show background tasks: a chat opens to their names ${query}`, async (k) => {
+  const at = new Date(Date.now() - 5 * 60_000).toISOString();
+  const task = (id, kind, description, command) => ({ id, kind, description, command, startedAt: at });
+  await k.page.evaluate((items) => t3.host.background("work-2", items), [task("a", "shell", "Watch the disk", "df -h"), task("b", "shell", null, "npm run dev"), task("c", "heartbeat", "Every hour")]);
+  if (!(await k.list()).working.length) await k.open("working");
+  const line = k.id("t3-sidebar-work-work-2");
+  const mark = k.row("work-2").locator('[data-testid="t3-sidebar-background"]');
+  const names = async () => (await k.id("t3-sidebar-work-item").allInnerTexts()).map((text) => text.split("\n")[0]);
+  const following = () => k.page.evaluate(() => t3.host.backgroundListeners());
+  same([await line.count(), await mark.count()], [0, 1], "setting off");
+  await k.page.evaluate(() => t3.host.setPreferences({ showBackgroundTasks: true }));
+  await k.wait(200);
+  same([(await line.innerText()).trim(), await mark.count(), await following()], ["2 background tasks", 0, 0], "closed asks for nothing");
+  await line.click();
+  await k.wait(150);
+  same(await names(), ["Watch the disk", "npm run dev"], "names without the heartbeat");
+  await k.id("t3-sidebar-layout").screenshot({ path: `${shots}tasks-${query ? "phone" : "desktop"}.png` });
+  await k.page.evaluate((items) => t3.host.background("work-2", items), [task("b", "shell", null, "npm run dev")]);
+  await k.wait(100);
+  same(await names(), ["npm run dev"], "an ended one stays");
+  // Both settings share one line.
+  await k.page.evaluate(() => { t3.host.setPreferences({ showSubagents: true }); t3.host.subagent("work-2", "w", "running", { title: "Workflow", description: "Review" }); });
+  await k.page.evaluate(() => t3.host.updateWorkspace("work-2", { status: "running" }));
+  await k.wait(1150);
+  same((await line.innerText()).trim(), "1+ workflows · 1 background task", "together");
+  same(await names(), ["Review", "npm run dev"], "together, open");
+  await line.click();
+  await k.wait(100);
+  same(await following(), 0, "still follows after closing");
+}, query);
+test("Moving status: still by default, and no script while they turn", async (k) => {
+  if (!(await k.list()).working.length) await k.open("working");
+  const turning = k.id("t3-sidebar-turning");
+  same(await turning.count(), 0, "turns by default");
+  await k.page.evaluate(() => t3.host.setPreferences({ turningMarks: true }));
+  await k.wait(150);
+  ok(await k.row("work-1").locator('[data-testid="t3-sidebar-turning"]').count(), "does not turn");
+  const style = () => turning.first().evaluate((n) => [getComputedStyle(n).animationName, getComputedStyle(n).animationTimingFunction, n.offsetWidth === n.offsetHeight]);
+  same(await style(), ["t3-sidebar-turning", "steps(12)", true], "browser animation");
+  await k.page.emulateMedia({ reducedMotion: "reduce" });
+  same((await style())[0], "none", "reduced motion");
+});
+const LOOKS = [["row", "breathe"], ["gradient-right", "tide"], ["gradient-left", "tide"], ["large-right", "spin"], ["large-left", "spin"]];
+for (const [where, query] of [["desktop", ""], ["phone app", "os=ios"]]) {
+  test(`status looks on ${where}: each side, cut by the row, small mark gone only under a large one`, async (k) => {
+    const set = async (values) => { await k.page.evaluate((v) => t3.host.setPreferences(v), values); await k.wait(250); };
+    same(await k.page.locator('[data-testid^="t3-sidebar-status-"]').count(), 0, "changed by default");
+    await k.id(SPEED).click();
+    for (const [look] of LOOKS) {
+      await set({ statusLook: look });
+      const picture = (chat) => k.row(chat).locator(`xpath=../..`).locator(`[data-testid="t3-sidebar-status-${look}"]`);
+      same([await picture("work-1").count(), await picture("done").count(), await picture("docs").count()], [1, 1, 0], `${look}: rows with a status`);
+      same(await k.id("t3-sidebar-group-active-g-speed").locator("xpath=..").locator(`[data-testid="t3-sidebar-status-${look}"]`).count(), 1, `${look}: closed group`);
+      const place = await picture("work-1").evaluate((n) => {
+        const own = n.getBoundingClientRect(), inner = (n.querySelector("svg") ?? n.querySelector("[style*=gradient]") ?? n.firstElementChild).getBoundingClientRect();
+        return { overflow: getComputedStyle(n).overflow, press: getComputedStyle(n).pointerEvents, middle: (inner.x + inner.width / 2 - own.x) / own.width };
+      });
+      same([place.overflow, place.press], ["hidden", "none"], look);
+      if (look !== "row" && !query) ok(look.endsWith("right") ? place.middle > 0.7 : place.middle < 0.3, `${look} is at ${place.middle}`);
+      ok((await k.row("work-1").innerText()).includes("Working"), "words");
+      await k.page.screenshot({ path: `${shots}status-${query ? "phone-" : ""}${look}.png` });
+    }
+    await k.row("done").click();
+    await k.wait(400);
+    same(await k.page.evaluate(() => t3.opened), ["done"], "a picture is in the way");
+    await set({ statusLook: "large-right", rowSize: "one" });
+    same(await k.row("done").locator('[style*="7.5 12"], path[d="m7.5 12 3 3 6-6"]').count(), 0, "both marks");
+    await set({ statusLook: "large-left", rowSize: "two", corners: "round", cardRows: true, statusEdge: true });
+    await k.page.screenshot({ path: `${shots}status-${query ? "phone-" : ""}two-lines.png` });
+  }, query);
+}
+test("status looks: each moves in its own way, fast or smooth, and rests with reduced motion", async (k) => {
+  const work = k.row("work-1").locator("xpath=../..");
+  for (const [look, move] of LOOKS) {
+    await k.page.evaluate((statusLook) => t3.host.setPreferences({ statusLook, turningMarks: true, smoothStatus: false }), look);
+    await k.wait(100);
+    const style = (id) => work.locator(`[data-testid="${id}"]`).first().evaluate((n) => [getComputedStyle(n).animationName, getComputedStyle(n).animationTimingFunction]);
+    const [name, timing] = await style(`t3-sidebar-${move}`);
+    same([name, timing.startsWith("steps(")], [`t3-sidebar-${move === "spin" ? "turning" : move}`, true], `${look} fast`);
+    same(await k.row("done").locator("xpath=../..").locator(`[data-testid="t3-sidebar-${move}"]`).count(), 0, "a finished chat moves");
+    await k.page.evaluate(() => t3.host.setPreferences({ smoothStatus: true }));
+    await k.wait(500);
+    same((await style(`t3-sidebar-${move}-smooth`))[1], move === "spin" ? "linear" : "ease-in-out", `${look} smooth`);
+    await k.page.emulateMedia({ reducedMotion: "reduce" });
+    same((await style(`t3-sidebar-${move}-smooth`))[0], "none", `${look} reduced`);
+    await k.page.emulateMedia({ reducedMotion: "no-preference" });
+  }
+});
+test("status animation: smooth fades to the next state, also into another section; fast switches at once", async (k) => {
+  const leaving = () => k.id("t3-sidebar-status-leaving").count();
+  const watch = () => k.page.evaluate(() => new Promise((done) => {
+    let most = 0;
+    const until = Date.now() + 1500;
+    const look = () => {
+      most = Math.max(most, document.querySelectorAll('[data-testid="t3-sidebar-status-leaving"]').length);
+      Date.now() < until ? requestAnimationFrame(look) : done(most);
+    };
+    look();
+  }));
+  const change = async (chat, patch) => {
+    const seen = watch();
+    await k.page.evaluate(([c, p]) => t3.host.update(c, p), [chat, patch]);
+    return seen;
+  };
+  await k.page.evaluate(() => t3.host.setPreferences({ statusLook: "gradient-right" }));
+  await k.wait(200);
+  const done = { status: "idle", activeTurn: null, waitingOn: 0, backgroundWork: { count: 0 }, requiresAttention: true, attentionReason: "finished", attentionTimestamp: new Date().toISOString() };
+  same(await change("work-1", done), 0, "fast fades");
+  await k.page.evaluate(() => t3.host.setPreferences({ smoothStatus: true }));
+  await k.wait(300);
+  same(await leaving(), 0, "fades without a change");
+  same(await change("ask", { status: "error", lastError: "x", requiresAttention: true, attentionReason: "error", pendingPermissions: [] }), 2, "picture and words");
+  same(await change("work-2", done), 2, "into another section");
+  same(await leaving(), 0, "left behind");
+});
+test("a change goes straight into the list, without reading it again", async (k) => {
+  await k.wait(1500);
+  const reads = () => k.page.evaluate(() => t3.host.listReads());
+  const before = await reads();
+  await k.page.evaluate(() => { t3.host.update("docs", { title: "A new title" }); t3.host.updateWorkspace("docs", { branch: "new-branch" }); });
+  await k.wait(700);
+  const text = await k.row("docs").innerText();
+  ok(text.includes("A new title") && text.includes("new-branch"), `not shown: ${text}`);
+  await k.page.evaluate(() => t3.host.update("docs", { archivedAt: new Date().toISOString() }));
+  await k.wait(700);
+  same(await k.row("docs").count(), 0, "an archived chat stays");
+  same(await reads(), before, "read the whole list");
+});
+test("seconds rest while the sidebar is out of sight, and are right at once after", async (k) => {
+  if (!(await k.list()).working.length) await k.open("working");
+  const time = () => k.row("work-1").evaluate((n) => /\d+m \d\ds/.exec(n.textContent)?.[0]);
+  const place = (display) => k.id("t3-sidebar-layout").evaluate((n, value) => (n.parentElement.style.display = value), display);
+  await k.wait(1100);
+  await place("none");
+  await k.wait(1200);
+  const hidden = await time();
+  await k.wait(2200);
+  same(await time(), hidden, "counts while hidden");
+  await place("");
+  await k.wait(1200);
+  ok((await time()) !== hidden, "does not go on");
+}, "compact=1&width=390");
+for (const query of ["", "compact=1&width=390"]) test(`looks: themes, corners, cards, edge and font ${query}`, async (k) => {
+  const set = (patch) => k.page.evaluate((p) => t3.host.setPreferences(p), patch).then(() => k.wait(150));
+  if (!(await k.list()).working.length) await k.open("working");
+  const css = (locator, name) => locator.evaluate((n, key) => getComputedStyle(n)[key], name);
+  const layout = k.id("t3-sidebar-layout");
+  const card = k.row("release").locator("..");
+  const edge = (chat) => k.row(chat).locator("..").locator('[data-testid="t3-sidebar-edge"]');
+  const title = k.row("release").getByText("Prepare the 4.2 release");
+  const usual = await css(title, "fontFamily");
+  same([await k.id("t3-sidebar-edge").count(), await css(card, "backgroundColor")], [0, "rgba(0, 0, 0, 0)"], "changed by default");
+  for (const [palette, color] of [["paper", "rgb(244, 236, 220)"], ["terminal", "rgb(0, 0, 0)"], ["contrast", "rgb(0, 0, 0)"]]) {
+    await set({ palette });
+    same(await css(layout, "backgroundColor"), color, palette);
+    same(await css(k.row("work-1"), "opacity"), "1", `${palette} fades a working chat`);
+  }
+  await set({ palette: "paper", corners: "round", cardRows: true, statusEdge: true, roundedFont: true });
+  // A color that is still fading in is written with its opacity.
+  same((await css(card, "backgroundColor")).replace(/^rgba\((.*), 1\)$/, "rgb($1)"), "rgb(251, 246, 236)", "card");
+  same(await css(card, "borderTopLeftRadius"), query ? "20px" : "14px", "round");
+  same(await Promise.all(["work-1", "work-2", "ask", "release"].map(async (chat) => ((await edge(chat).count()) ? css(edge(chat), "backgroundColor") : null))),
+    ["rgb(29, 86, 136)", "rgb(107, 90, 71)", "rgb(84, 66, 156)", null], "edges");
+  ok((await css(title, "fontFamily")).startsWith("ui-rounded") && !usual.startsWith("ui-rounded"), "font");
+  await layout.screenshot({ path: `${shots}looks-${query ? "phone" : "desktop"}.png` });
+  await k.menu("release");
+  ok((await css(k.page.getByText("Unpin chat").last(), "fontFamily")).startsWith("ui-rounded"), "font in the menu");
+  await k.page.keyboard.press("Escape");
+  await set({ corners: "square" });
+  same(await css(card, "borderTopLeftRadius"), "0px", "square");
+}, query);
 test("details: a working chat shows how long, and it counts on", async (k) => {
   await k.touch.hold(k.row("work-1"));
   const time = async (id) => /Working · (\d+m \d\ds)/.exec(await k.id(id).innerText())?.[1];

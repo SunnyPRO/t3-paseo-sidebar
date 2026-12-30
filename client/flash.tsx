@@ -10,7 +10,7 @@ export type FlashMotion = Exclude<StateMotion, "off">;
 
 export const NO_FLASHES: ReadonlyMap<string, Flash> = new Map();
 /** Long enough for three beats; then the row is still again. */
-export const FLASH_MS = 3000;
+const FLASH_MS = 3000;
 const WAVE_STEPS = Array.from({ length: 24 }, (_, step) => 0.32 * Math.sin((Math.PI * (step + 0.5)) / 24) ** 2);
 
 type Seen = { activity: Activity; facts: ReplyFacts };

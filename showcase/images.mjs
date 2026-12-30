@@ -167,7 +167,7 @@ const phones = await Promise.all([
   phone("theme=dark"),
   phone("theme=dark", async (page) => {
     await id(page, "t3-sidebar-group-active-opened-models").click();
-    await id(page, "t3-sidebar-scroll").evaluate((node) => (node.scrollTop = 250));
+    await id(page, "t3-sidebar-scroll").evaluate((node) => (node.scrollTop = 180));
     await page.waitForTimeout(200);
     const box = await id(page, "t3-sidebar-row-approve").boundingBox();
     const cdp = await page.context().newCDPSession(page);

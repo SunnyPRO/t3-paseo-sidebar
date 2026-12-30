@@ -1,5 +1,5 @@
-import type { AgentRef, ProjectRef, WorkspaceRef } from "@getpaseo/plugin/client";
-import { openedGroup, optsOutOfGroup, parseGroup, type ThreadGroup } from "../shared/groups.ts";
+import type { AgentRef, ProjectRef, TerminalRef, WorkspaceRef } from "@getpaseo/plugin/client";
+import { openedGroup, optsOutOfGroup, parseGroup, workspaceGroup, type ThreadGroup } from "../shared/groups.ts";
 import { orderValue, parseOrder, type OrderSection } from "../shared/order.ts";
 import { autoSettleDays, type Preferences } from "../shared/preferences.ts";
 import {
@@ -21,11 +21,9 @@ import {
   type ThreadState,
   type AttentionSource,
 } from "../shared/state.ts";
-import { subagentWork } from "../shared/subagents.ts";
+import { subagentWork, type RunningSubagent } from "../shared/subagents.ts";
 
-export const NO_PROJECT_KEY = "__no_project__";
-
-export type RawPermission = { id?: string; kind?: string; title?: string; name?: string };
+const NO_PROJECT_KEY = "__no_project__";
 
 export type RawAgent = AttentionSource & {
   id: string;
@@ -47,7 +45,7 @@ export type RawAgent = AttentionSource & {
   background?: boolean;
 };
 
-export type RawProject = {
+type RawProject = {
   projectKey: string;
   projectName: string;
   workspaceName?: string | null;
@@ -85,7 +83,7 @@ export type WorkspaceInfo = {
   aheadBehind: { ahead: number; behind: number } | null;
 };
 
-export type DiffStat = { additions: number; deletions: number };
+type DiffStat = { additions: number; deletions: number };
 
 export type PullRequestInfo = {
   number: number | null;
@@ -106,6 +104,20 @@ export type HostDirectory = {
   workspaces: ReadonlyMap<string, WorkspaceInfo>;
   /** Null when the workspace list was unavailable or truncated: don't hide agents then. */
   activeWorkspaceIds: ReadonlySet<string> | null;
+  /** The machine has more chats than were loaded. */
+  partial?: boolean;
+};
+
+/** A terminal, file, browser or other tab open in a workspace beside its chats. */
+export type OpenTab = {
+  key: string;
+  title: string;
+  /** What it is, in a word. */
+  kind: string;
+  icon: string;
+  terminal?: TerminalRef;
+  /** Its place in this device's layout of the workspace. */
+  tabId?: string;
 };
 
 export type Thread = {
@@ -122,8 +134,12 @@ export type Thread = {
   state: ThreadState;
   legacy: boolean;
   group: ThreadGroup | null;
-  /** The group comes from the chat that opened this one, not from a choice stored on it. */
+  /** The group comes from the chat that opened this one or from the workspace, not from a choice stored on it. */
   opened: boolean;
+  /** The workspace it lists in, by ref key, when workspaces open under their first chat. */
+  inside: string | null;
+  /** Listed once per workspace, with its first chat: what else is open there. */
+  openTabs: readonly OpenTab[];
   lane: Lane;
   working: boolean;
   waiting: boolean;
@@ -131,6 +147,8 @@ export type Thread = {
   subagents: number;
   /** Some may have started before the app listened: `subagents` is the least it can be. */
   moreSubagents: boolean;
+  /** Those with a name, for the list under the chat. */
+  subagentList: readonly RunningSubagent[];
   /** Commands and the like that it left running. */
   backgroundTasks: number;
   /** Claude may plan multi-agent workflows in this chat. */
@@ -190,7 +208,7 @@ export type ThreadModel = {
   };
 };
 
-export function agentRef(hostId: string, id: string): AgentRef {
+function agentRef(hostId: string, id: string): AgentRef {
   return { kind: "agent", key: JSON.stringify([hostId, id]), hostId, id };
 }
 
@@ -226,13 +244,15 @@ function parentLabel(agent: RawAgent): { parentAgentId: string; parentServerId: 
 }
 
 /** What runs for a chat: workflows and subagents, with the agents it waits for, and background commands. */
-export function runningWork(agent: RawAgent): Pick<Thread, "subagents" | "moreSubagents" | "backgroundTasks"> {
-  const work = agent.backgroundWork?.count ?? 0;
+export function runningWork(agent: RawAgent): Pick<Thread, "subagents" | "moreSubagents" | "subagentList" | "backgroundTasks"> {
+  // `count` can include a scheduled heartbeat; `runningCount` never does, and Paseo's own `waitingOn` goes by it.
+  const work = agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0;
   const awaited = Math.max(0, (agent.waitingOn ?? 0) - work);
   return {
     subagents: awaited + (agent.subagentWork?.count ?? 0),
     moreSubagents: agent.subagentWork?.more ?? false,
-    backgroundTasks: agent.backgroundWork?.runningCount ?? work,
+    subagentList: agent.subagentWork?.list ?? [],
+    backgroundTasks: work,
   };
 }
 
@@ -247,7 +267,7 @@ export function activityOf(thread: Thread): Activity {
   return thread.agent.requiresAttention ? "attention" : "idle";
 }
 
-export function isUltracode(agent: RawAgent): boolean {
+function isUltracode(agent: RawAgent): boolean {
   return (
     agent.options?.ultracode === true ||
     agent.effectiveThinkingOptionId === "ultracode" ||
@@ -358,6 +378,96 @@ function groupOpenedThreads(threads: Thread[], parents: ReadonlyMap<string, stri
   }
 }
 
+const NO_TABS: readonly OpenTab[] = [];
+/** The first chat of a workspace leads the others. */
+export const byAge = (a: Thread, b: Thread) => a.createdAtMs - b.createdAtMs || a.key.localeCompare(b.key);
+
+const isParked = ({ lane }: Thread) => lane === "snoozed" || lane === "settled";
+
+/**
+ * Lists what is open in one workspace as a group: chats, terminals and other tabs. The first chat
+ * names it, or brings the group it is in. Groups you made and chats you took out stay as they are.
+ */
+function groupWorkspaces(threads: Thread[], tabs: ReadonlyMap<string, readonly OpenTab[]>) {
+  const places = new Map<string, Thread[]>();
+  for (const thread of threads) {
+    if (!thread.workspaceRef || optsOutOfGroup(thread.agent.metadata)) continue;
+    const { key } = thread.workspaceRef;
+    places.set(key, [...(places.get(key) ?? []), thread]);
+  }
+  for (const [key, members] of places) {
+    members.sort(byAge);
+    const first = members[0]!;
+    // Tabs of a workspace that is set aside are set aside too.
+    const holder = members.find((thread) => !isParked(thread));
+    const open = holder ? (tabs.get(key) ?? NO_TABS) : NO_TABS;
+    if (members.length + open.length < 2) continue;
+    const group = first.group ?? workspaceGroup(first.workspaceRef!.id, first.title);
+    if (!group) continue;
+    for (const { group: other, opened } of [...members]) {
+      // Chats that one of these opened elsewhere come along.
+      if (other && opened && other.id !== group.id) {
+        for (const thread of threads) if (thread.opened && thread.group?.id === other.id) thread.group = group;
+      }
+    }
+    for (const thread of members) {
+      if (thread.group) continue;
+      thread.group = group;
+      thread.opened = true;
+    }
+    if (holder) holder.openTabs = open;
+  }
+}
+
+/**
+ * Lists what is open in one workspace inside its first chat. Chats that one of them opened come along,
+ * also from another workspace; chats in a group you made stay there.
+ */
+function nestWorkspaces(threads: Thread[], tabs: ReadonlyMap<string, readonly OpenTab[]>) {
+  const roots = new Map(threads.map((thread) => [`opened-${thread.agentId}`, thread]));
+  const places = new Map<string, Thread[]>();
+  for (const thread of threads) {
+    const root = thread.opened ? roots.get(thread.group!.id) : undefined;
+    if ((thread.group && !root) || optsOutOfGroup(thread.agent.metadata)) continue;
+    const key = (root ?? thread).workspaceRef?.key;
+    if (key) places.set(key, [...(places.get(key) ?? []), thread]);
+  }
+  for (const [key, members] of places) {
+    members.sort(byAge);
+    const listed = members.filter((thread) => !isParked(thread));
+    // Tabs of a workspace that is set aside are set aside too.
+    const open = listed.length > 0 ? (tabs.get(key) ?? NO_TABS) : NO_TABS;
+    if (members.length + open.length < 2) continue;
+    for (const thread of members) Object.assign(thread, { group: null, opened: false, inside: key });
+    if (listed[0]) listed[0].openTabs = open;
+    // They stay together: in Working only while all of them work.
+    if (listed.some(({ lane }) => lane !== "working")) for (const thread of listed) if (thread.lane === "working") thread.lane = "active";
+  }
+}
+
+/** The chats of each workspace by its first chat in a section, where there is more than one. */
+export function chatsInside(sections: Sections): ReadonlyMap<string, readonly Thread[]> {
+  const found = new Map<string, readonly Thread[]>();
+  for (const threads of Object.values(sections)) {
+    const places = new Map<string, Thread[]>();
+    for (const thread of threads) if (thread.inside) places.set(thread.inside, [...(places.get(thread.inside) ?? []), thread]);
+    for (const members of places.values()) if (members.length > 1) found.set(members.sort(byAge)[0]!.key, members);
+  }
+  return found;
+}
+
+/** A group holds its chats together: one that starts working stays in it instead of moving to Working. */
+function keepWorkInGroups(threads: Thread[]) {
+  const listed = new Map<string, number>();
+  for (const { group, lane, openTabs } of threads) {
+    if (group && lane !== "snoozed" && lane !== "settled") listed.set(group.id, (listed.get(group.id) ?? 0) + 1 + openTabs.length);
+  }
+  for (const thread of threads) {
+    // A chat alone in the group it was opened into lists without a heading.
+    if (thread.lane === "working" && thread.group && (!thread.opened || listed.get(thread.group.id)! > 1)) thread.lane = "active";
+  }
+}
+
 function compareSnoozed(a: Thread, b: Thread): number {
   const ua = a.snoozeUntil === null ? Number.POSITIVE_INFINITY : (parseMs(a.snoozeUntil) ?? Number.POSITIVE_INFINITY);
   const ub = b.snoozeUntil === null ? Number.POSITIVE_INFINITY : (parseMs(b.snoozeUntil) ?? Number.POSITIVE_INFINITY);
@@ -370,6 +480,33 @@ function compareSettled(a: Thread, b: Thread): number {
   return sb - sa || b.activityAt - a.activityAt || a.title.localeCompare(b.title);
 }
 
+/** Project headings already sort the chats another way. */
+export const listsWorkspaces = (show: Pick<Preferences, "threadGroups" | "workspaceGroups" | "workspaceChats" | "groupByProject">) =>
+  !show.groupByProject && (show.workspaceChats || (show.threadGroups && show.workspaceGroups));
+
+/** Waits for your answer or approval, or has failed. */
+export const needsYou = ({ lane, pendingInput, error }: Thread) => lane !== "settled" && lane !== "snoozed" && (pendingInput !== null || error);
+
+/** "2 chats · 1 terminal · 1 file · 1 workflow": what else is in the workspace of `top`. */
+export function insideText(top: Thread, inside: readonly Thread[], show: Pick<Preferences, "showSubagents" | "showBackgroundTasks">): string {
+  const kinds = new Map<string, number>();
+  for (const { kind } of [top, ...inside].flatMap(({ openTabs }) => openTabs)) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  const work = shownWork(top, show);
+  return [
+    ...(inside.length > 0 ? [`${inside.length} ${inside.length === 1 ? "chat" : "chats"}`] : []),
+    // "Files" and "Changes" are one tab each, with a plural name.
+    ...[...kinds].map(([kind, count]) => (kind.endsWith("s") ? kind.toLowerCase() : `${count} ${kind.toLowerCase()}${count === 1 ? "" : "s"}`)),
+    ...(work.subagents || work.tasks ? [workTitle(top, work)] : []),
+  ].join(" · ");
+}
+
+/** "2 chats · 1 other tab" */
+export function groupCount(members: readonly Thread[]): { count: number; text: string } {
+  const tabs = members.reduce((total, { openTabs }) => total + openTabs.length, 0);
+  const chats = `${members.length} ${members.length === 1 ? "chat" : "chats"}`;
+  return { count: members.length + tabs, text: tabs ? `${chats} · ${tabs} other ${tabs === 1 ? "tab" : "tabs"}` : chats };
+}
+
 export function buildThreadModel(input: {
   hosts: readonly HostDirectory[];
   preferences: Preferences;
@@ -377,16 +514,18 @@ export function buildThreadModel(input: {
   /** `<serverId>/<agentId>` keys of provider-identified subagents (from the plugin snapshot). */
   subagentKeys?: ReadonlySet<string>;
   /** Running workflows and provider subagents by host, then by chat, from the live feed. */
-  subagentCounts?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  runningSubagents?: ReadonlyMap<string, ReadonlyMap<string, readonly RunningSubagent[]>>;
+  /** What is open beside the chats, by workspace. */
+  openTabs?: ReadonlyMap<string, readonly OpenTab[]>;
 }): ThreadModel {
-  const { hosts, preferences, now, subagentKeys, subagentCounts } = input;
+  const { hosts, preferences, now, subagentKeys, runningSubagents } = input;
   const threads: Thread[] = [];
   /** Child to parent, both as `<serverId>/<agentId>`. */
   const parents = new Map<string, string>();
 
   for (const host of hosts) {
     const agents = host.entries.flatMap(({ agent }) => (agent ? [agent] : []));
-    const subagents = subagentWork(agents, host.workspaces, subagentCounts?.get(host.serverId) ?? new Map());
+    const subagents = subagentWork(agents, host.workspaces, runningSubagents?.get(host.serverId) ?? new Map());
     for (const entry of host.entries) {
       if (!entry.agent || typeof entry.agent.id !== "string" || entry.agent.id.length === 0) continue;
       const work = subagents.get(entry.agent.id);
@@ -451,6 +590,8 @@ export function buildThreadModel(input: {
         legacy,
         group: preferences.threadGroups ? parseGroup(agent.metadata) : null,
         opened: false,
+        inside: null,
+        openTabs: NO_TABS,
         lane,
         working: isWorkingState(agent),
         waiting: isWaiting(agent) && !isError(agent),
@@ -485,14 +626,18 @@ export function buildThreadModel(input: {
   }
 
   if (preferences.threadGroups) groupOpenedThreads(threads, parents);
+  if (listsWorkspaces(preferences)) (preferences.workspaceChats ? nestWorkspaces : groupWorkspaces)(threads, input.openTabs ?? new Map());
+  if (!preferences.groupByProject) keepWorkInGroups(threads);
 
   // One pinned chat brings its whole group into Pinned.
   const pinnedGroups = new Set(
     threads.flatMap((thread) => (thread.lane === "pinned" && thread.group ? [thread.group.id] : [])),
   );
+  const pinnedPlaces = new Set(threads.flatMap(({ lane, inside }) => (lane === "pinned" && inside ? [inside] : [])));
   const listsPinned = (thread: Thread) =>
     thread.lane === "pinned" ||
-    (thread.lane === "active" && thread.group !== null && pinnedGroups.has(thread.group.id));
+    (thread.lane === "active" && thread.group !== null && pinnedGroups.has(thread.group.id)) ||
+    (thread.lane === "active" && thread.inside !== null && pinnedPlaces.has(thread.inside));
   const sections: Sections = {
     pinned: threads.filter(listsPinned).sort(compareIn("pinned")),
     active: threads
@@ -589,10 +734,56 @@ export function keepThreads(previous: ThreadModel | null, next: ThreadModel): Th
 }
 
 /** "3", or "3+" when more may run. */
-export const subagentsLabel = (thread: Thread) => `${thread.subagents}${thread.moreSubagents ? "+" : ""}`;
-export const subagentsText = ({ subagents: count, moreSubagents }: Thread) =>
+export const subagentsLabel = (thread: Pick<Thread, "subagents" | "moreSubagents">) => `${thread.subagents}${thread.moreSubagents ? "+" : ""}`;
+export const subagentsText = ({ subagents: count, moreSubagents }: Pick<Thread, "subagents" | "moreSubagents">) =>
   `${moreSubagents ? "At least " : ""}${count} ${count === 1 ? "subagent or workflow" : "subagents and workflows"} running`;
 export const backgroundText = ({ backgroundTasks: count }: Thread) => `${count} background ${count === 1 ? "task" : "tasks"} running`;
+
+export type BackgroundTask = { id: string; name: string; startedAt: string | null };
+
+/** What Paseo's own Background work list shows: heartbeats are left out, as they do nothing between runs. */
+export const backgroundTasks = (
+  items: readonly { id: string; kind: string; description: string | null; command?: string; startedAt: string }[],
+): BackgroundTask[] =>
+  items
+    .filter(({ kind }) => kind !== "heartbeat")
+    .map(({ id, kind, description, command, startedAt }) => ({
+      id, startedAt, name: description?.trim() || command?.trim() || (kind === "monitor" ? "Monitor" : "Background command"),
+    }));
+
+/** What the line under a chat lists, by the settings. A settled or snoozed chat has none. */
+export function shownWork(thread: Thread, show: Pick<Preferences, "showSubagents" | "showBackgroundTasks">): { subagents: boolean; tasks: boolean } {
+  const listed = thread.lane !== "settled" && thread.lane !== "snoozed";
+  return {
+    subagents: listed && show.showSubagents && thread.subagents > 0,
+    tasks: listed && show.showBackgroundTasks && thread.backgroundTasks > 0,
+  };
+}
+
+/** "2 workflows · 1 background task" */
+export function workTitle(thread: Thread, work: { subagents: boolean; tasks: boolean }, listedTasks: number | null = null): string {
+  const { subagents, moreSubagents, subagentList: list } = thread;
+  // The open list knows better than the count: it leaves heartbeats out.
+  const tasks = listedTasks ?? thread.backgroundTasks;
+  const parts: string[] = [];
+  if (work.subagents) {
+    const one = subagents === 1 && !moreSubagents;
+    const workflows = list.filter(({ kind }) => kind === "Workflow").length;
+    const named = list.length === subagents;
+    const what = named && workflows === subagents ? ["workflow", "workflows"] : named && workflows === 0 ? ["subagent", "subagents"] : ["subagent or workflow", "subagents and workflows"];
+    parts.push(`${subagentsLabel(thread)} ${what[one ? 0 : 1]}`);
+  }
+  if (work.tasks) parts.push(`${tasks} background ${tasks === 1 ? "task" : "tasks"}`);
+  return parts.join(" · ");
+}
+
+/** All subagents of a group's chats together. */
+export function groupWork(members: readonly Thread[]): Pick<Thread, "subagents" | "moreSubagents"> {
+  return {
+    subagents: members.reduce((total, thread) => total + thread.subagents, 0),
+    moreSubagents: members.some((thread) => thread.moreSubagents),
+  };
+}
 
 /** Why an Active chat may settle by itself now, as the mark stored with it. Null leaves it. */
 export function autoSettleReason(thread: Thread, prefs: Preferences, now: number): string | null {
@@ -630,6 +821,7 @@ export function matchesSearch(thread: Thread, query: string): boolean {
     thread.directory,
     thread.agentId,
     thread.group?.name ?? "",
+    ...thread.openTabs.map(({ title }) => title),
     ...thread.labels,
   ]
     .join("\n")

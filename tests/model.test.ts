@@ -1,8 +1,10 @@
+import { chooseStyle, styleId } from "../shared/presets.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
   LEGACY_SETTLED_KEY,
   STATE_KEY,
+  attentionSignature,
   canSettle,
   settledState,
   snoozedState,
@@ -16,8 +18,12 @@ import {
   filterSections,
   matchesSearch,
   providerId,
+  backgroundTasks,
   subagentsLabel,
+  workspaceRef,
   type HostDirectory,
+  chatsInside,
+  insideText,
   type RawAgent,
 } from "../client/model.ts";
 import { DEFAULT_PREFERENCES, type Preferences } from "../shared/preferences.ts";
@@ -266,6 +272,109 @@ test("chats opened by a chat group under it, unless taken out", () => {
   assert.equal(build(agents).threads.length, 4);
 });
 
+test("everything open in a workspace groups under its first chat", () => {
+  const on = { ...PREFERENCES, workspaceGroups: true };
+  const at = (id: string, hour: string, more: Partial<RawAgent> = {}) =>
+    rawAgent(id, { workspaceId: "w1", createdAt: `2026-12-28T0${hour}:00:00.000Z`, ...more });
+  const terminal = { key: "terminal:t", title: "npm run dev", kind: "Terminal", icon: "Terminal" };
+  const openTabs = new Map([[workspaceRef("srv1", "w1").key, [terminal]]]);
+  const run = (agents: RawAgent[], preferences = on, tabs = openTabs) =>
+    buildThreadModel({ hosts: [host(agents.map((agent) => ({ agent })))], preferences, now: NOW, openTabs: tabs });
+  const names = (model: ReturnType<typeof run>) =>
+    Object.fromEntries(model.threads.map((t) => [t.agentId, `${t.group?.name ?? "-"}/${t.openTabs.length}`]));
+  const pair = [at("later", "7"), at("first", "6"), rawAgent("other")];
+  assert.deepEqual(names(run(pair)), { later: "Chat first/0", first: "Chat first/1", other: "-/0" });
+  for (const off of [PREFERENCES, { ...on, threadGroups: false }, { ...on, groupByProject: true }]) {
+    assert.deepEqual(names(run(pair, off)), { later: "-/0", first: "-/0", other: "-/0" });
+  }
+  // A terminal is enough for a group, a chat alone is not.
+  assert.deepEqual(names(run([at("first", "6")])), { first: "Chat first/1" });
+  assert.deepEqual(names(run([at("first", "6")], on, new Map())), { first: "-/0" });
+  // It stays in its group while it works.
+  assert.deepEqual(run([at("first", "6", { status: "running" })]).sections.working, []);
+  // A chat taken out stays out, and the next one names the group.
+  assert.deepEqual(names(run([at("first", "6", { metadata: { "t3-sidebar.group": { id: "none" } } }), at("later", "7")])), { first: "-/0", later: "Chat later/1" });
+  // A group you made keeps its chats.
+  assert.deepEqual(names(run([at("first", "6"), at("mine", "7", { metadata: { "t3-sidebar.group": { id: "g1", name: "Mine" } } })])), { first: "Chat first/1", mine: "Mine/0" });
+  // Chats opened from a later chat come along, also from another workspace.
+  const child = rawAgent("child", { labels: { "paseo.parent-agent-id": "later" } });
+  assert.deepEqual(names(run([...pair, child])), { later: "Chat first/0", first: "Chat first/1", other: "-/0", child: "Chat first/0" });
+  // A workspace that is set aside takes its tabs along.
+  const settled = { metadata: { [STATE_KEY]: { v: 1, settled: { at: "2026-12-28T09:30:00.000Z", sig: attentionSignature(at("first", "6")) } } } };
+  assert.deepEqual(names(run([at("first", "6", settled)])), { first: "-/0" });
+});
+
+test("a workspace lists inside its first chat", () => {
+  const on = { ...PREFERENCES, workspaceChats: true };
+  const at = (id: string, hour: string, more: Partial<RawAgent> = {}) =>
+    rawAgent(id, { workspaceId: "w1", createdAt: `2026-12-28T0${hour}:00:00.000Z`, ...more });
+  const terminal = { key: "terminal:t", title: "npm run dev", kind: "Terminal", icon: "Terminal" };
+  const place = workspaceRef("srv1", "w1").key;
+  const run = (agents: RawAgent[], preferences: Preferences = on, tabs = new Map([[place, [terminal]]])) =>
+    buildThreadModel({ hosts: [host(agents.map((agent) => ({ agent })))], preferences, now: NOW, openTabs: tabs });
+  const shape = (model: ReturnType<typeof run>) =>
+    Object.fromEntries(model.threads.map((t) => [t.agentId, `${t.inside ? "in" : "-"}/${t.group?.name ?? "-"}/${t.openTabs.length}`]));
+  const leads = (model: ReturnType<typeof run>) => [...chatsInside(model.sections)].map(([key, all]) => [key, all.map((t) => t.agentId)]);
+  const pair = [at("later", "7"), at("first", "6"), rawAgent("other")];
+  assert.deepEqual(shape(run(pair)), { later: "in/-/0", first: "in/-/1", other: "-/-/0" });
+  assert.deepEqual(leads(run(pair)), [["srv1/first", ["first", "later"]]]);
+  // It needs no thread groups, and goes before the group kind.
+  assert.deepEqual(shape(run(pair, { ...on, threadGroups: false, workspaceGroups: true })), { later: "in/-/0", first: "in/-/1", other: "-/-/0" });
+  assert.deepEqual(shape(run(pair, { ...on, groupByProject: true })), { later: "-/-/0", first: "-/-/0", other: "-/-/0" });
+  // A group you made keeps its chats; opened ones come along, also from another workspace.
+  const mine = at("mine", "8", { metadata: { "t3-sidebar.group": { id: "g1", name: "Mine" } } });
+  const child = rawAgent("child", { labels: { "paseo.parent-agent-id": "later" } });
+  const all = shape(run([...pair, mine, child]));
+  assert.deepEqual([all.mine, all.child], ["-/Mine/0", "in/-/0"]);
+  // In Working only while every one of them works.
+  const busy = { status: "running" } as const;
+  const working = (agents: RawAgent[]) => run(agents).sections.working.map((t) => t.agentId).sort();
+  assert.deepEqual(working([at("first", "6", busy), at("later", "7")]), []);
+  assert.deepEqual(working([at("first", "6", busy), at("later", "7", busy)]), ["first", "later"]);
+  assert.deepEqual(working([at("first", "6", busy)]), ["first"]);
+  // One pinned chat brings the workspace into Pinned.
+  const pinned = run([at("first", "6"), at("later", "7", { metadata: { [STATE_KEY]: pinnedState("2026-12-28T09:40:00.000Z") } })]);
+  assert.deepEqual(pinned.sections.pinned.map((t) => t.agentId).sort(), ["first", "later"]);
+  // When the first is set aside the next one leads and has the tabs.
+  const settled = { metadata: { [STATE_KEY]: { v: 1, settled: { at: "2026-12-28T09:30:00.000Z", sig: attentionSignature(at("first", "6")) } } } };
+  assert.deepEqual(shape(run([at("first", "6", settled), at("later", "7")])), { first: "in/-/0", later: "in/-/1" });
+});
+
+test("insideText counts chats and tabs by kind", () => {
+  const [top, other] = build([rawAgent("a"), rawAgent("b")]).threads;
+  const tab = (kind: string) => ({ key: kind, title: kind, kind, icon: "File" });
+  assert.equal(insideText({ ...top!, openTabs: ["Terminal", "Terminal", "File", "Changes"].map(tab) }, [other!], PREFERENCES), "1 chat · 2 terminals · 1 file · changes");
+  assert.equal(insideText({ ...top!, openTabs: [tab("Browser")] }, [], PREFERENCES), "1 browser");
+});
+
+test("a style sets its options, and your own mix comes back", () => {
+  assert.equal(styleId(PREFERENCES), "t3-code");
+  const calm = { ...PREFERENCES, ...chooseStyle(PREFERENCES, "calm") };
+  assert.deepEqual([styleId(calm), calm.ownStyle, calm.stateMotion], ["calm", null, "off"]);
+  const own = { ...calm, corners: "square" as const, palette: "ocean" as const };
+  assert.equal(styleId(own), "own");
+  const compact = { ...own, ...chooseStyle(own, "compact") };
+  assert.deepEqual([styleId(compact), compact.rowSize, compact.palette], ["compact", "one", "ocean"]);
+  const back = { ...compact, ...chooseStyle(compact, "own") };
+  assert.deepEqual({ ...back, ownStyle: null }, own);
+});
+
+test("a chat that works stays in its group", () => {
+  const group = { "t3-sidebar.group": { id: "g1", name: "G" } };
+  const agents = [
+    rawAgent("a", { metadata: group, status: "running" }),
+    rawAgent("b", { metadata: group }),
+    rawAgent("alone", { status: "running" }),
+  ];
+  const ids = (preferences: Preferences = PREFERENCES) => {
+    const { active, working } = build(agents, preferences).sections;
+    return [active, working].map((list) => list.map((t) => t.agentId).sort());
+  };
+  assert.deepEqual(ids(), [["a", "b"], ["alone"]]);
+  assert.deepEqual(ids({ ...PREFERENCES, threadGroups: false }), [["b"], ["a", "alone"]]);
+  assert.deepEqual(ids({ ...PREFERENCES, groupByProject: true }), [["b"], ["a", "alone"]]);
+});
+
 test("one pinned chat brings its group into Pinned", () => {
   const group = { "t3-sidebar.group": { id: "g1", name: "G" } };
   const { sections } = build([
@@ -303,8 +412,9 @@ test("a running workflow makes its idle chat wait", () => {
     ]),
     workspaces: new Map([place("ws-counted", "running", true), place("ws-missed-end", "done"), place("ws-shared", "running"), place("ws-turn", "running"), place("ws-asks", "needs_input")]),
   };
-  const counts = new Map([["srv1", new Map([["counted", 13], ["missed-end", 1], ["asks", 2]])]]);
-  const { threads } = buildThreadModel({ hosts: [directory], preferences: PREFERENCES, now: NOW, subagentCounts: counts });
+  const some = (length: number) => Array.from({ length }, (_, i) => ({ id: `s${i}`, name: `Job ${i}`, kind: "Workflow", startedAt: null }));
+  const running = new Map([["srv1", new Map([["counted", some(13)], ["missed-end", some(1)], ["asks", some(2)]])]]);
+  const { threads } = buildThreadModel({ hosts: [directory], preferences: PREFERENCES, now: NOW, runningSubagents: running });
   const look = Object.fromEntries(threads.map((t) => [t.agentId, [t.lane, t.waiting, subagentsLabel(t)]]));
   assert.deepEqual(look, {
     counted: ["working", true, "13"],
@@ -329,7 +439,7 @@ test("running tasks and Ultracode come from the chat's own snapshot", () => {
     }),
   ]).threads;
   assert.deepEqual([plain!.subagents, plain!.backgroundTasks, plain!.ultracode], [0, 0, false]);
-  assert.deepEqual([busy!.subagents, busy!.backgroundTasks, busy!.ultracode], [1, 3, true]);
+  assert.deepEqual([busy!.subagents, busy!.backgroundTasks, busy!.ultracode], [2, 3, true]);
 });
 
 const DAY = 86_400_000;
@@ -377,4 +487,12 @@ test("auto-settle: idle time, pull requests, and never twice for one reason", ()
   assert.equal(autoSettleReason(thread({}, pr("open")), merge, NOW), null);
   assert.equal(autoSettleReason(thread({ status: "running" }, pr("merged")), merge, NOW), null);
   assert.equal(autoSettleReason(thread({ requiresAttention: true, attentionReason: "finished" }, pr("merged")), merge, NOW), null);
+});
+
+test("background tasks get a name, and heartbeats are left out", () => {
+  const item = (kind: string, description: string | null, command?: string) => ({ id: kind, kind, description, command, startedAt: "2026-12-28T09:00:00.000Z" });
+  assert.deepEqual(
+    backgroundTasks([item("shell", "Watch the disk", "df"), item("shell", null, "npm run dev"), item("monitor", " "), item("other", null), item("heartbeat", "Hourly")]).map(({ name }) => name),
+    ["Watch the disk", "npm run dev", "Monitor", "Background command"],
+  );
 });

@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from "react";
-import { Text, TextInput, View } from "react-native";
+import { View } from "react-native";
+import { Text, TextInput } from "./text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { cleanGroupName, GROUP_NAME_MAX, newGroupId, type ThreadGroup } from "../shared/groups";
 import { canSettle, canSnooze, snoozeOptions } from "../shared/state";

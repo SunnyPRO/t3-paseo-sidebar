@@ -1,12 +1,12 @@
 import { useContext, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text, TextInput } from "./text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, copyText } from "@getpaseo/plugin/client/ui";
 import { cleanGroupName, GROUP_NAME_MAX, newGroupId, type ThreadGroup } from "../shared/groups";
 import {
   canSettle,
   canSnooze,
-  formatWakeLong,
   formatWakeShort,
   resolveCustomSnooze,
   snoozeOptions,
@@ -50,10 +50,6 @@ function localDateInput(ms: number): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-function formatWakeDetail(until: number, now: number): string {
-  return formatWakeLong(until, now);
-}
-
 export function ThreadMenu({
   visible,
   thread,
@@ -67,7 +63,10 @@ export function ThreadMenu({
   onSelect,
   repliedAt = null,
   details = false,
+  together = 1,
 }: {
+  /** How many chats of the workspace these actions reach. */
+  together?: number;
   /** Shows the chat's details above the actions, not behind an item. */
   details?: boolean;
   repliedAt?: number | null;
@@ -276,7 +275,7 @@ export function ThreadMenu({
           <MenuItem
             ui={ui}
             icon="RotateCcw"
-            title="Restore chat"
+            title={together > 1 ? `Restore all ${together} chats` : "Restore chat"}
             disabled={busy}
             onPress={() => void run(() => actions.restore(thread))}
           />
@@ -284,7 +283,7 @@ export function ThreadMenu({
           <MenuItem
             ui={ui}
             icon="Check"
-            title="Settle chat"
+            title={together > 1 ? `Settle all ${together} chats` : "Settle chat"}
             hint={settleCheck.ok ? undefined : settleCheck.reason}
             disabled={busy || !settleCheck.ok}
             onPress={() => void run(() => actions.settle(thread))}
@@ -312,7 +311,7 @@ export function ThreadMenu({
           <MenuItem
             ui={ui}
             icon="AlarmClock"
-            title="Snooze…"
+            title={together > 1 ? `Snooze all ${together} chats…` : "Snooze…"}
             hint={snoozeCheck.ok ? undefined : snoozeCheck.reason}
             disabled={busy || !snoozeCheck.ok}
             onPress={() => setPage("snooze")}
@@ -501,7 +500,7 @@ export function ThreadMenu({
                   minHeight: ui.compact ? 42 : 32,
                   alignItems: "center",
                   justifyContent: "center",
-                  borderRadius: ui.radius - 1,
+                  borderRadius: ui.innerRadius,
                   backgroundColor: selected ? ui.c.accent : ui.c.surface2,
                 }}
               >
@@ -548,7 +547,7 @@ export function ThreadMenu({
                       minHeight: ui.compact ? 42 : 32,
                       alignItems: "center",
                       justifyContent: "center",
-                      borderRadius: ui.radius - 1,
+                      borderRadius: ui.innerRadius,
                       borderWidth: 1,
                       borderColor: selected ? ui.c.accent : ui.c.border,
                       backgroundColor: selected ? ui.c.surface2 : "transparent",
@@ -853,7 +852,7 @@ export function ProjectPicker({
           gap: 6,
           paddingHorizontal: 8,
           marginBottom: 6,
-          borderRadius: ui.radius - 1,
+          borderRadius: ui.innerRadius,
           backgroundColor: ui.c.surface2,
           borderWidth: 1,
           borderColor: ui.c.border,

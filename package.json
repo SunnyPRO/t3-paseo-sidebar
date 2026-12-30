@@ -1,6 +1,6 @@
 {
   "name": "t3-paseo-sidebar",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "T3 Code's inbox for Paseo: pinned, active, working, snoozed and settled chats with T3 Code's palette, rows, status slots and motion.",
@@ -42,6 +42,7 @@
     "THIRD_PARTY_NOTICES.md",
     "LICENSE",
     "LICENSE.paseo",
+    "LICENSE.nunito",
     "LICENSE.upstream",
     "LICENSE.upstream-t3code",
     "assets"

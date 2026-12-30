@@ -1,26 +1,21 @@
 import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Animated,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-  useWindowDimensions,
-  type GestureResponderEvent,
-  type ScrollViewProps,
-} from "react-native";
+import { ActivityIndicator, Animated, Platform, Pressable, ScrollView, View, useWindowDimensions, type GestureResponderEvent, type ScrollViewProps } from "react-native";
+import { RoundedFont, Text, TextInput } from "./text";
 import { useSettings, type PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import type { ThreadGroup } from "../shared/groups";
+import { goneToggles, type ThreadGroup } from "../shared/groups";
 import { GroupHeading, GroupMenu, headingStatus, type GroupSection } from "./group";
 import { planDropRanks, type DragRow, type DragSource, type DropTarget } from "../shared/drop";
-import { viewState } from "../shared/preferences";
-import { withPalette } from "../shared/t3-theme";
-import { listClusters, SectionRows, type ListCluster } from "./sections";
+import { viewState, type Preferences } from "../shared/preferences";
+import { InsideLine } from "./inside-line";
+import { NeedsYouButton, nextChat } from "./needs-you";
+import { canSettleAll, forWorkspaces } from "./workspaces";
+import { WorkList } from "./work-list";
+import { listClusters, SectionRows, workKey, type ListCluster } from "./sections";
 import { SnoozeContext } from "./snooze";
+import { InSidebarContext, sidebarTouched, watchSidebar } from "./second";
+import { TurnGate, Turning } from "./turning";
+import { WatchOpenTabs, type LayoutOf } from "./open-tabs";
 import { DragBox, DragLandmark, TouchDragContext, useTouchDrag, type Scroller, type TouchView } from "./touch-drag";
 import { keepListed, NO_SELECTION, selectRange, toggleKey } from "../shared/selection";
 import { HoverCard, PeekCard, type HoverTarget } from "./hover-card";
@@ -30,9 +25,14 @@ import { useAutoSettle, useKept, useSidebarModel, useThreadActions, type ThreadM
 import { hasReply, newestFlash, NO_FLASHES, StateFlash, useChatNews, type Flash, type FlashMotion } from "./flash";
 import { useRowDrag, type DragConfig } from "./drag";
 import {
+  chatsInside,
   filterSections,
+  needsYou,
   sameValue,
+  listsWorkspaces,
+  shownWork,
   sortValue,
+  type OpenTab,
   type Thread,
   type ThreadModel,
 } from "./model";
@@ -40,8 +40,9 @@ import { ProjectPicker, ThreadMenu, type ThreadMenuPage } from "./menus";
 import { openPath, PluginMenu } from "./plugin-pages";
 import { paseoLogo } from "./paseo-logo";
 import { statusIcons } from "./status-icons";
-import { type ThreadRowCallbacks } from "./row";
-import { ActionButton, createUI, DragLabel, InlineError, SectionHeader, withAlpha, type UI } from "./ui";
+import { StatusEdge, type ThreadRowCallbacks } from "./row";
+import { isLarge, StatusFade, StatusPicture } from "./status-look";
+import { ActionButton, createUI, withLook, DragLabel, InlineError, SectionHeader, withAlpha, type UI } from "./ui";
 import {
   dockNavigation,
   installSidebarStyles,
@@ -62,6 +63,9 @@ const INITIAL_COLLAPSED: CollapsedState = {
   settled: true,
 };
 
+const NO_THREADS: readonly Thread[] = [];
+const NO_PLACES: ReadonlyMap<string, readonly Thread[]> = new Map();
+const NOTHING = () => {};
 /** Below this height the shelves scroll with the inbox, as in T3 Code; docked they would leave it no room. */
 const DOCK_MIN_HEIGHT = 520;
 /** How long Paseo takes to slide the sidebar away. */
@@ -88,6 +92,8 @@ function readCollapsed(): CollapsedState {
 
 const TOGGLED_GROUPS_STORAGE_KEY = "t3-sidebar:toggled-groups";
 const MAX_TOGGLED_GROUPS = 200;
+/** Longer than Undo is offered, so a group that comes back is as it was. */
+const FORGET_MS = 10_000;
 
 function readToggledGroups(): readonly string[] {
   if (Platform.OS !== "web") return [];
@@ -168,13 +174,19 @@ const ShelfHead = ({ settled, children }: { settled: boolean; children: React.Re
 function PinnedBar({
   ui,
   threads,
+  listed,
+  show,
   flash,
   replied,
   motion,
   onPress,
 }: {
   ui: UI;
+  /** Every pinned chat, also the ones inside another. */
   threads: readonly Thread[];
+  /** Those with a row of their own. */
+  listed: readonly Thread[];
+  show: Pick<Preferences, "statusLook" | "statusEdge">;
   flash: Flash | null;
   replied: boolean;
   motion: FlashMotion;
@@ -183,7 +195,11 @@ function PinnedBar({
   const [hover, setHover] = useState(false);
   const { p } = ui;
   const status = headingStatus(threads, ui);
-  const name = threads.map((thread) => thread.title).join("  ·  ");
+  const same = status ? threads.filter((thread) => headingStatus([thread], ui)?.label === status.label) : [];
+  const words = status && (same.length > 1 ? `${same.length} ${status.label.toLowerCase()}` : status.label);
+  // The chats the status is about come first, so the name and the status belong together.
+  const name = [...new Set([...same, ...listed])].map((thread) => thread.title).join("  ·  ");
+  const height = ui.compact ? 44 : 32;
   return (
     <View
       style={{
@@ -201,19 +217,25 @@ function PinnedBar({
         elevation: 6,
       }}
     >
+      {show.statusLook === "mark" ? null : (
+        <StatusFade fill name="picture:pinned-bar" id={`${status?.label}:${show.statusLook}`}>
+          <StatusPicture look={show.statusLook} mark={status && { ...status, busy: typeof status.icon === "string" }} height={height} ui={ui} />
+        </StatusFade>
+      )}
+      {show.statusEdge && status ? <StatusEdge color={status.color} ui={ui} /> : null}
       <Pressable
         testID="t3-sidebar-pinned-bar"
         accessibilityRole="button"
-        accessibilityLabel={`${threads.length} pinned above: ${name}${status ? `. ${status.label}` : ""}${replied ? ", new reply" : ""}. Scroll up`}
+        accessibilityLabel={`${listed.length} pinned above: ${name}${words ? `. ${words}` : ""}${replied ? ", new reply" : ""}. Scroll up`}
         onHoverIn={() => setHover(true)}
         onHoverOut={() => setHover(false)}
         onPress={onPress}
         style={({ pressed }) => ({
-          height: ui.compact ? 44 : 32,
+          height,
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
-          paddingHorizontal: 9,
+          paddingHorizontal: 11,
           borderRadius: ui.radius,
           borderWidth: 1,
           borderColor: p.border,
@@ -229,14 +251,17 @@ function PinnedBar({
         </Text>
         {replied ? <Icon icon={statusIcons(p.sidebar).replied} size={14} color={p.successForeground} /> : null}
         {status ? (
-          typeof status.icon === "string" ? (
-            <Icon name={status.icon} size={14} color={status.color} />
-          ) : (
-            <Icon icon={status.icon} size={14} color={status.color} />
-          )
+          <View testID="t3-sidebar-pinned-bar-status" style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            {isLarge(show.statusLook) ? null : typeof status.icon === "string" ? (
+              <Turning><Icon name={status.icon} size={14} color={status.color} /></Turning>
+            ) : (
+              <Icon icon={status.icon} size={14} color={status.color} />
+            )}
+            <Text style={{ color: show.statusLook === "mark" || show.statusLook.endsWith("left") ? status.color : p.sidebarForeground, fontSize: ui.font.small, lineHeight: ui.line.small }}>{words}</Text>
+          </View>
         ) : null}
-        {threads.length > 1 ? (
-          <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, fontVariant: ["tabular-nums"] }}>{threads.length}</Text>
+        {listed.length > 1 ? (
+          <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, fontVariant: ["tabular-nums"] }}>{listed.length}</Text>
         ) : null}
         <Icon name="ArrowUp" size={13} color={p.secondaryLabel} />
       </Pressable>
@@ -321,18 +346,26 @@ export function T3SidebarView({
   navigation,
   dismiss,
   openSettings,
-}: PluginSidebarViewProps & { openSettings?: () => void }) {
+  layoutOf,
+}: PluginSidebarViewProps & { openSettings?: () => void; layoutOf?: LayoutOf }) {
   const compact = layout.compact || layout.platform !== "web";
-  const { model, prefs, now, data, loading, error, refetch } = useSidebarModel();
+  const { model, prefs, now, data, loading, complete, error, refetch } = useSidebarModel();
   const paseoTheme = useKept(hostTheme);
-  const theme = useMemo(() => withPalette(paseoTheme, prefs.palette), [paseoTheme, prefs.palette]);
+  const theme = useMemo(() => withLook(paseoTheme, { palette: prefs.palette, corners: prefs.corners }), [paseoTheme, prefs.palette, prefs.corners]);
   const ui = useMemo(() => createUI(theme, compact), [theme, compact]);
   const snoozeHours = useMemo(
     () => ({ evening: Number(prefs.snoozeEvening), morning: Number(prefs.snoozeMorning) }),
     [prefs.snoozeEvening, prefs.snoozeMorning],
   );
-  const actions = useThreadActions();
+  const threadActions = useThreadActions();
   const toast = useToast();
+  /** With workspaces inside their first chat: all chats there, by that chat. */
+  const inside = useMemo(() => (model && prefs.workspaceChats ? chatsInside(model.sections) : NO_PLACES), [model, prefs.workspaceChats]);
+  const actions = useMemo(
+    () => (inside.size > 0 ? forWorkspaces(threadActions, (thread) => inside.get(thread.key), (reason) => toast.show(reason, { variant: "warning" })) : threadActions),
+    [inside, threadActions, toast],
+  );
+  const [onlyNeeded, setOnlyNeeded] = useState(false);
   const [search, setSearch] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [projectKey, setProjectKey] = useState<string | null>(null);
@@ -347,6 +380,11 @@ export function T3SidebarView({
   const docked = ownHeight === 0 || ownHeight >= DOCK_MIN_HEIGHT;
 
   useEffect(() => installSidebarStyles(), []);
+  useEffect(() => () => void (nextChat.go = null), []);
+  useEffect(() => {
+    watchSidebar(layoutRef.current);
+    return () => watchSidebar(null);
+  }, []);
 
   const news = useChatNews(model?.threads, active.agent ? `${active.agent.hostId}/${active.agent.id}` : null);
   const { replies } = news;
@@ -380,10 +418,30 @@ export function T3SidebarView({
     }
   }, [model, projectKey]);
 
-  const liveSections = useMemo(
-    () => (model ? filterSections(model.sections, search, projectKey) : null),
-    [model, search, projectKey],
-  );
+  // An emptied group leaves no trace. Without groups shown, or with a machine away, none is known to be gone.
+  const gone = useKept(model && complete && prefs.threadGroups ? goneToggles(toggledGroups, model.threads) : []);
+  useEffect(() => {
+    if (gone.length === 0) return;
+    const timer = setTimeout(() => setToggledGroups((keys) => keys.filter((key) => !gone.includes(key))), FORGET_MS);
+    return () => clearTimeout(timer);
+  }, [gone, setToggledGroups]);
+
+  const needed = prefs.needsYouButton && onlyNeeded;
+  const openKey = active.agent ? `${active.agent.hostId}/${active.agent.id}` : null;
+  /** Chats that needed you since the filter is on: the one you are answering stays until you leave it. */
+  const wereNeeded = useRef(new Set<string>());
+  const liveSections = useMemo(() => {
+    if (!model) return null;
+    const sections = filterSections(model.sections, search, projectKey);
+    if (!needed) {
+      wereNeeded.current.clear();
+      return sections;
+    }
+    for (const thread of model.threads) if (needsYou(thread)) wereNeeded.current.add(thread.key);
+    const keep = (threads: Thread[]) => threads.filter((thread) => needsYou(thread) || (thread.key === openKey && wereNeeded.current.has(thread.key)));
+    return { pinned: keep(sections.pinned), active: keep(sections.active), working: keep(sections.working), snoozed: [], settled: [] };
+  }, [model, search, projectKey, needed, openKey]);
+  const neededCount = useMemo(() => (prefs.needsYouButton ? (model?.threads.filter(needsYou).length ?? 0) : 0), [model, prefs.needsYouButton]);
   const layoutRef = useRef<View | null>(null);
   const dragConfig = useRef<DragConfig>({
     rows: [],
@@ -422,7 +480,7 @@ export function T3SidebarView({
     [model, picked],
   );
   const selecting = pickMode || selection.keys.size > 0;
-  const canReorder = search.trim() === "" && !prefs.groupByProject;
+  const canReorder = search.trim() === "" && !needed && !prefs.groupByProject;
   const mouse = useRowDrag(layoutRef, canReorder, dragConfig);
   const touch = useTouchDrag(layoutRef, compact && canReorder, dragConfig, scrollers, docked, !selecting);
   const drag = mouse.view ?? touch.view;
@@ -435,13 +493,13 @@ export function T3SidebarView({
   const filtered = heldSections.current;
   const selectedProject = model?.projects.find((project) => project.key === projectKey) ?? null;
   const menuThread = menu && model ? model.threads.find((thread) => thread.key === menu.threadKey) ?? null : null;
-  const activeAgentKey = active.agent ? `${active.agent.hostId}/${active.agent.id}` : null;
+  const activeAgentKey = openKey;
   // On a phone the sidebar is on its way out by then: moving the highlight can wait for the chat.
   const laterAgentKey = useDeferredValue(activeAgentKey);
   const selectedAgentKey = compact ? laterAgentKey : activeAgentKey;
   const hostIds = useMemo(() => (data?.hosts ?? []).map((host) => host.serverId), [data]);
   const multiHost = (data?.hosts.length ?? 0) > 1;
-  const hasFilters = search.trim() !== "" || projectKey !== null;
+  const hasFilters = search.trim() !== "" || projectKey !== null || needed;
 
   useEffect(() => {
     if (menu && !menuThread) setMenu(null);
@@ -510,13 +568,45 @@ export function T3SidebarView({
   }, [clearSelection, isDragging, menuOpen, selecting]);
 
   // Read when something is pressed, so that a new value does not draw every row again.
-  const current = useRef({ actions, navigation, dismiss, selectedAgentKey, selecting });
-  current.current = { actions, navigation, dismiss, selectedAgentKey, selecting };
+  const current = useRef({ actions, navigation, dismiss, selectedAgentKey, selecting, layoutOf });
+  current.current = { actions, navigation, dismiss, selectedAgentKey, selecting, layoutOf };
   const opening = useRef<{ frame: number; timer?: ReturnType<typeof setTimeout> }>({ frame: 0 });
+
+  const goTo = useCallback(
+    (go: () => void) => {
+      if (!compact) return go();
+      // Paseo builds the chat first and closes the sidebar after it, so the sidebar would stand still
+      // meanwhile. Close it first, as Paseo's own list does, and open the chat once that is on screen.
+      // In a browser the slide would stop halfway while the chat is built, so there it runs to its end.
+      cancelAnimationFrame(opening.current.frame);
+      clearTimeout(opening.current.timer);
+      current.current.dismiss();
+      opening.current.frame = requestAnimationFrame(() => {
+        opening.current.timer = setTimeout(go, Platform.OS === "web" ? SLIDE_MS : 0);
+      });
+    },
+    [compact],
+  );
+
+  const openTab = useCallback(
+    ({ workspaceRef }: Thread, { terminal, tabId }: OpenTab) =>
+      goTo(() => {
+        const { navigation, layoutOf } = current.current;
+        if (terminal) return navigation.openTerminal(terminal);
+        if (!workspaceRef || !tabId) return;
+        try {
+          layoutOf?.(workspaceRef.id).focus(tabId);
+        } catch {
+          // The tab is gone; its workspace is the next best place.
+        }
+        navigation.openWorkspace(workspaceRef);
+      }),
+    [goTo],
+  );
 
   const openThread = useCallback(
     (thread: Thread, event?: GestureResponderEvent) => {
-      const { navigation, selectedAgentKey } = current.current;
+      const { selectedAgentKey } = current.current;
       const click = event?.nativeEvent as unknown as Partial<MouseEvent> | undefined;
       const listedOpen = selectedAgentKey && orderedKeys.current.includes(selectedAgentKey) ? selectedAgentKey : null;
       if (click?.ctrlKey || click?.metaKey) return setPicked(toggleKey(selectionRef.current, thread.key, listedOpen));
@@ -525,18 +615,9 @@ export function T3SidebarView({
       if (compact && current.current.selecting) return setPicked(toggleKey(selectionRef.current, thread.key, null));
       clearSelection();
       setMenu(null);
-      if (!compact) return navigation.openAgent(thread.ref);
-      // Paseo builds the chat first and closes the sidebar after it, so the sidebar would stand still
-      // meanwhile. Close it first, as Paseo's own list does, and open the chat once that is on screen.
-      // In a browser the slide would stop halfway while the chat is built, so there it runs to its end.
-      cancelAnimationFrame(opening.current.frame);
-      clearTimeout(opening.current.timer);
-      current.current.dismiss();
-      opening.current.frame = requestAnimationFrame(() => {
-        opening.current.timer = setTimeout(() => current.current.navigation.openAgent(thread.ref), Platform.OS === "web" ? SLIDE_MS : 0);
-      });
+      goTo(() => current.current.navigation.openAgent(thread.ref));
     },
-    [clearSelection, compact],
+    [clearSelection, compact, goTo],
   );
 
   const openMenu = useCallback((thread: Thread, position?: { x: number; y: number }) => {
@@ -557,6 +638,11 @@ export function T3SidebarView({
     });
   }, []);
 
+  /** Opens or closes a group or a list of subagents, and remembers it. */
+  const toggleRemembered = useCallback((key: string) => {
+    setToggledGroups((keys) => (keys.includes(key) ? keys.filter((other) => other !== key) : [...keys, key].slice(-MAX_TOGGLED_GROUPS)));
+  }, [setToggledGroups]);
+
   const callbacks = useMemo<ThreadRowCallbacks>(
     () => ({
       openThread,
@@ -567,8 +653,10 @@ export function T3SidebarView({
       openSnooze,
       wake: (thread) => void current.current.actions.wake(thread),
       unpin: (thread) => void current.current.actions.unpin(thread),
+      toggleWork: (thread) => toggleRemembered(workKey(thread)),
+      openTab,
     }),
-    [inspect, openMenu, openSnooze, openThread],
+    [inspect, openMenu, openSnooze, openTab, openThread, toggleRemembered],
   );
 
   const toggleSection = useCallback((key: keyof CollapsedState) => {
@@ -576,6 +664,7 @@ export function T3SidebarView({
   }, []);
 
   const clearFilters = useCallback(() => {
+    setOnlyNeeded(false);
     setSearch("");
     setProjectKey(null);
   }, []);
@@ -591,7 +680,7 @@ export function T3SidebarView({
   const totalThreads = model?.threads.length ?? 0;
 
   // Search opens every shelf, so a match is never hidden behind a closed header.
-  const searching = search.trim() !== "";
+  const searching = search.trim() !== "" || needed;
   const isOpen = (key: keyof CollapsedState) => searching || !collapsed[key];
   const openShelves = filtered
     ? (["working", "snoozed", "settled"] as const).filter(
@@ -612,33 +701,81 @@ export function T3SidebarView({
   const clustersOf = (section: GroupSection, threads: readonly Thread[]) =>
     listClusters(section, threads, {
       byProject: prefs.groupByProject,
-      openKey: selectedAgentKey,
       isOpen: (key, start) => searching || toggledGroups.includes(key) !== start,
     });
 
+  /** The next chat that waits for you, down the list from the open one and around again. */
+  nextChat.go = () => {
+    if (!model) return;
+    const listed = (["pinned", "active", "working"] as const).flatMap((section) => clustersOf(section, model.sections[section]).flatMap(({ members }) => members));
+    const from = listed.findIndex((thread) => thread.key === activeAgentKey);
+    const next = [...listed.slice(from + 1), ...listed.slice(0, Math.max(0, from))].find(needsYou);
+    if (next) openThread(next);
+    else toast.show(from >= 0 && needsYou(listed[from]!) ? "No other chat needs you." : "No chat needs you.");
+  };
+
   const renderCluster = (section: GroupSection, cluster: ListCluster, variant: "card" | "slim", nested = cluster.heading !== null) => {
-    const { heading, members, shown } = cluster;
+    const { heading, inside: place, members, shown } = cluster;
     const movable = canReorder;
     const active = members.some((thread) => thread.key === selectedAgentKey);
-    const rows = (
+    // A drag moves the workspace as one row, so what is open in it steps aside.
+    const placeOpen = place !== null && place.open && drag === null;
+    const [top] = members;
+    const rest = members.slice(1);
+    const rowsFor = (threads: readonly Thread[], within: "first" | "rest" | null, below?: React.ReactNode) => (
       <SectionRows
-        threads={shown}
+        below={below}
+        threads={threads}
+        hideWork={within === "first"}
+        settleBlocked={within === "first" && !canSettleAll(inside.get(top!.key) ?? [])}
+        tabsOf={within === "rest" ? members : undefined}
         ui={ui}
         selectedKey={selectedAgentKey}
         show={prefs}
         now={now}
-        variant={heading ? "slim" : variant}
-        nested={nested}
+        variant={heading || within === "rest" ? "slim" : variant}
+        nested={nested || within === "rest"}
         groupActive={active}
-        draggable={movable}
+        draggable={movable && within !== "rest"}
         flashes={flashes}
         replies={replies}
         marked={selection.keys}
         picking={compact && selecting}
+        hideTabs={drag !== null}
+        openWork={toggledGroups}
         motion={motion}
         callbacks={callbacks}
       />
     );
+    if (place && top) {
+      return (
+        <View key={cluster.key}>
+          {rowsFor([top], "first",
+          <InsideLine
+            top={top}
+            inside={rest}
+            show={prefs}
+            open={placeOpen}
+            active={rest.some((thread) => thread.key === selectedAgentKey)}
+            replied={hasReply(rest, replies)}
+            flash={newestFlash(rest, flashes)}
+            motion={motion}
+            ui={ui}
+            onToggle={() => toggleRemembered(place.toggleKey)}
+          />,
+          )}
+          {placeOpen ? (
+            <>
+              {Object.values(shownWork(top, prefs)).includes(true) ? (
+                <WorkList bare show={prefs} thread={top} open now={now} ui={ui} onToggle={NOTHING} onOpenChat={() => openThread(top)} />
+              ) : null}
+              {rowsFor(rest, "rest")}
+            </>
+          ) : null}
+        </View>
+      );
+    }
+    const rows = rowsFor(shown, null);
     if (!heading) return <Fragment key={cluster.key}>{rows}</Fragment>;
     const { group, toggleKey } = heading;
     return (
@@ -647,9 +784,12 @@ export function T3SidebarView({
           ui={ui}
           name={heading.name}
           members={members}
+          showAgents={prefs.showAgents}
           open={heading.open}
           active={active}
           project={group === null}
+          pinned={section === "pinned"}
+          look={prefs.statusLook}
           replied={!heading.open && hasReply(members, replies)}
           flash={heading.open ? null : newestFlash(members, flashes)}
           motion={motion}
@@ -660,13 +800,7 @@ export function T3SidebarView({
             drag.group === group.id && drag.source.group !== group.id
           }
           testID={`t3-sidebar-group-${section}-${heading.id}`}
-          onToggle={() =>
-            setToggledGroups((keys) =>
-              keys.includes(toggleKey)
-                ? keys.filter((entry) => entry !== toggleKey)
-                : [...keys, toggleKey].slice(-MAX_TOGGLED_GROUPS),
-            )
-          }
+          onToggle={() => toggleRemembered(toggleKey)}
           onMenu={
             group
               ? (position) => {
@@ -708,9 +842,9 @@ export function T3SidebarView({
 
   if (filtered && canReorder) {
     const rowsOf = (section: GroupSection, threads: readonly Thread[]): DragRow[] =>
-      clustersOf(section, threads).flatMap(({ key, heading, shown }): DragRow[] => [
+      clustersOf(section, threads).flatMap(({ key, heading, inside: place, shown }): DragRow[] => [
         ...(heading ? [{ type: "group" as const, key, section, group: heading.id, collapsed: !heading.open }] : []),
-        ...shown.map((thread) => ({
+        ...(place ? shown.slice(0, 1) : shown).map((thread) => ({
           type: "thread" as const,
           key: thread.key,
           section,
@@ -731,7 +865,7 @@ export function T3SidebarView({
       ],
       canSettle: (source) => {
         const thread = byKey.get(source.key);
-        return thread ? canSettle(thread.agent).ok : false;
+        return thread ? canSettle(thread.agent).ok && canSettleAll(inside.get(thread.key) ?? []) : false;
       },
       verbFor: (source, target) => dropWords(source, target).verb,
       onDrop: (source, target) => {
@@ -745,6 +879,7 @@ export function T3SidebarView({
           return;
         }
         const { slot, rest } = target;
+        const chatsOf = (key: string) => inside.get(key) ?? [byKey.get(key)!];
         const listed = filtered[slot.section];
         const moved =
           source.type === "thread"
@@ -756,12 +891,16 @@ export function T3SidebarView({
           moved,
           slot,
           membersOf: (group) => listed.filter((entry) => entry.group?.id === group).map((entry) => entry.key),
-          valueOf: (key) => sortValue(byKey.get(key)!, slot.section),
+          // A workspace lists where the first of its chats would.
+          valueOf: (key) => Math.max(...chatsOf(key).map((entry) => sortValue(entry, slot.section))),
           now: Date.now(),
         });
-        const moves = [...ranks].map(([key, rank]): ThreadMove => {
-          const entry = byKey.get(key)!;
-          const own = key === source.key;
+        // What moves the first chat of a workspace moves the others with it.
+        const placed = [...ranks].flatMap(([key, rank]) =>
+          chatsOf(key).flatMap((entry) => (entry.key === key || slot.section !== "pinned" || entry.lane === "pinned" ? [{ entry, rank, lead: key }] : [])),
+        );
+        const moves = placed.map(({ entry, rank, lead }): ThreadMove => {
+          const own = lead === source.key;
           const changesGroup = own && !isParked(source) && slot.group !== source.group;
           return {
             thread: entry,
@@ -800,6 +939,8 @@ export function T3SidebarView({
     ? (model?.threads.filter((thread) => thread.group?.id === groupMenu.groupId) ?? [])
     : [];
 
+  const scrollToPinned = () => inboxView.current?.scrollTo({ y: 0, animated: true });
+
   const renderShelf = (key: keyof CollapsedState, label: string, threads: readonly Thread[]) => {
     const visible = key === "settled" ? visibleSettled(threads) : threads;
     const hidden = threads.length - visible.length;
@@ -812,6 +953,8 @@ export function T3SidebarView({
           label={label}
           count={threads.length}
           replied={!isOpen(key) && hasReply(threads, replies)}
+          pinned={key === "working" && !isOpen(key) ? (filtered?.pinned.filter((thread) => thread.working).length ?? 0) : 0}
+          onPinned={scrollToPinned}
           dropTarget={key === "settled" && drag?.section === "settled"}
           open={isOpen(key)}
           toggle={() => toggleSection(key)}
@@ -864,7 +1007,7 @@ export function T3SidebarView({
     if (!cluster) return null;
     return source.type === "group"
       ? renderCluster(source.section, cluster, sections)
-      : renderCluster(source.section, { ...cluster, heading: null, shown: cluster.members.filter((thread) => thread.key === source.key) }, cluster.heading ? "slim" : sections, cluster.heading !== null);
+      : renderCluster(source.section, { ...cluster, heading: null, inside: null, shown: cluster.members.filter((thread) => thread.key === source.key) }, cluster.heading ? "slim" : sections, cluster.heading !== null);
   };
 
   let mainContent: React.ReactNode = null;
@@ -902,9 +1045,9 @@ export function T3SidebarView({
       mainContent = (
         <SidebarEmpty
           ui={ui}
-          title="No matching chats"
-          detail="Try another search or clear the project filter."
-          actionLabel="Clear filters"
+          title={needed && neededCount === 0 ? "Nothing needs you" : "No matching chats"}
+          detail={needed && neededCount === 0 ? "No chat waits for an answer or approval, and none has failed." : needed ? "Chats that need you are hidden by the search or project filter." : "Try another search or clear the project filter."}
+          actionLabel={needed ? "Show all chats" : "Clear filters"}
           onAction={clearFilters}
         />
       );
@@ -975,6 +1118,10 @@ export function T3SidebarView({
   ) : null;
 
   return (
+    <RoundedFont on={prefs.roundedFont}>
+    <InSidebarContext.Provider value>
+    <TurnGate on={prefs.turningMarks} smooth={prefs.smoothStatus}>
+    {listsWorkspaces(prefs) ? <WatchOpenTabs threads={model?.threads ?? NO_THREADS} layoutOf={layoutOf} /> : null}
     <SnoozeContext.Provider value={snoozeHours}>
     <TouchDragContext.Provider value={compact ? touch.api : null}>
     <View
@@ -982,6 +1129,7 @@ export function T3SidebarView({
       testID="t3-sidebar-layout"
       style={{ flex: 1, minHeight: 0, backgroundColor: ui.c.surface0 }}
       onLayout={(event) => setOwnHeight(event.nativeEvent.layout.height)}
+      onTouchStart={sidebarTouched}
       {...(compact ? touch.handlers : {})}
     >
       <View style={{ paddingHorizontal: 8, paddingTop: compact ? 8 : 2, paddingBottom: 6, gap: 6 }}>
@@ -1105,6 +1253,7 @@ export function T3SidebarView({
             onPress={() => setProjectPickerOpen(true)}
             testID="t3-sidebar-project-filter"
           />
+          {prefs.needsYouButton ? <NeedsYouButton count={neededCount} on={needed} ui={ui} onPress={() => setOnlyNeeded(!onlyNeeded)} /> : null}
           {!compact && Platform.OS === "web" ? (
             <ActionButton
               ui={ui}
@@ -1236,10 +1385,12 @@ export function T3SidebarView({
           <PinnedBar
             ui={ui}
             threads={filtered.pinned}
+            listed={clustersOf("pinned", filtered.pinned).flatMap(({ inside: place, members }) => (place ? members.slice(0, 1) : members))}
+            show={prefs}
             flash={newestFlash(filtered.pinned, flashes)}
             replied={hasReply(filtered.pinned, replies)}
             motion={motion}
-            onPress={() => inboxView.current?.scrollTo({ y: 0, animated: true })}
+            onPress={scrollToPinned}
           />
         ) : null}
       </DragLandmark>
@@ -1253,7 +1404,7 @@ export function T3SidebarView({
             backgroundColor: ui.p.surfaceOverlay,
             borderColor: withAlpha(ui.p.infoForeground, 0.45),
             borderWidth: 1,
-            borderRadius: ui.radius + 2,
+            borderRadius: ui.outerRadius,
             paddingLeft: 12,
             paddingRight: 6,
             paddingVertical: 6,
@@ -1275,7 +1426,7 @@ export function T3SidebarView({
               minHeight: compact ? 38 : 30,
               paddingHorizontal: 10,
               justifyContent: "center",
-              borderRadius: ui.radius - 1,
+              borderRadius: ui.innerRadius,
               backgroundColor: pressed ? ui.pressed : ui.hover,
             })}
           >
@@ -1290,7 +1441,7 @@ export function T3SidebarView({
               minHeight: compact ? 38 : 30,
               paddingHorizontal: 10,
               justifyContent: "center",
-              borderRadius: ui.radius - 1,
+              borderRadius: ui.innerRadius,
               backgroundColor: pressed ? ui.pressed : ui.hover,
             })}
           >
@@ -1314,7 +1465,7 @@ export function T3SidebarView({
             backgroundColor: ui.p.surfaceOverlay,
             borderColor: ui.p.border,
             borderWidth: 1,
-            borderRadius: ui.radius + 2,
+            borderRadius: ui.outerRadius,
             paddingLeft: 12,
             paddingRight: 6,
             paddingVertical: 6,
@@ -1347,7 +1498,7 @@ export function T3SidebarView({
               minHeight: compact ? 38 : 30,
               paddingHorizontal: 10,
               justifyContent: "center",
-              borderRadius: ui.radius - 1,
+              borderRadius: ui.innerRadius,
               backgroundColor: pressed ? ui.pressed : ui.hover,
             })}
           >
@@ -1414,6 +1565,7 @@ export function T3SidebarView({
         compact={compact}
         actions={actions}
         groups={allGroups}
+        together={menuThread ? (inside.get(menuThread.key)?.length ?? 1) : 1}
         details={compact && prefs.detailsCard}
         repliedAt={menuThread ? (replies.get(menuThread.key) ?? null) : null}
         onSelect={compact ? (thread) => (setPickMode(true), setPicked(toggleKey(NO_SELECTION, thread.key, null))) : undefined}
@@ -1466,6 +1618,9 @@ export function T3SidebarView({
     </View>
     </TouchDragContext.Provider>
     </SnoozeContext.Provider>
+    </TurnGate>
+    </InSidebarContext.Provider>
+    </RoundedFont>
   );
 }
 

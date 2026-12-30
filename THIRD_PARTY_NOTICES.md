@@ -22,3 +22,7 @@ T3 Tools Inc., Paseo, or the authors of the projects below.
   - Optional companion theme plugin. T3 Paseo Sidebar detects its palettes at runtime; no code from it
     is bundled. Its palette mapping was used to recognise the active T3 theme through Paseo's
     eleven-token plugin theme API.
+- **Nunito** (https://github.com/googlefonts/nunito), SIL Open Font License 1.1, copyright The Nunito
+  Project Authors.
+  - `client/rounded-font.ts` holds its Latin, Latin Extended and Cyrillic parts for the optional rounded
+    font. License text: `LICENSE.nunito`.

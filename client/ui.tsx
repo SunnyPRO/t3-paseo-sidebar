@@ -1,43 +1,25 @@
 import { statusIcons } from "./status-icons";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-  type StyleProp,
-  type TextStyle,
-  type ViewStyle,
-} from "react-native";
-import {
-  isLightColor,
-  resolveT3Theme,
-} from "../shared/t3-theme";
+import { useEffect, useState, type ReactNode } from "react";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { Text } from "./text";
+import { parseColor } from "../shared/color";
+import { resolveT3Theme, withPalette } from "../shared/t3-theme";
+import type { Corners, Preferences } from "../shared/preferences";
 
-function parseColor(value: string): { r: number; g: number; b: number } | null {
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
-  if (hex) {
-    const raw = hex[1]!;
-    const full = raw.length === 3 ? raw.split("").map((c) => c + c).join("") : raw;
-    return {
-      r: parseInt(full.slice(0, 2), 16),
-      g: parseInt(full.slice(2, 4), 16),
-      b: parseInt(full.slice(4, 6), 16),
-    };
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(value.trim());
-  if (rgb) return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) };
-  return null;
-}
+/** The theme with the chosen shape of corners, so that menus and sheets, which get the theme, follow it too. */
+export type LookTheme = PluginTheme & { corners?: Corners };
+export const withLook = (theme: PluginTheme, { palette, corners }: Pick<Preferences, "palette" | "corners">): LookTheme => {
+  const colored = withPalette(theme, palette);
+  return corners === "soft" ? colored : { ...colored, corners };
+};
 
-export { isLightColor };
-export function createUI(theme: PluginTheme, compact: boolean) {
+const RADIUS = { square: [0, 0], soft: [10, 6], round: [20, 14] } as const;
+
+export function createUI(theme: LookTheme, compact: boolean) {
+  const corners = theme.corners ?? "soft";
+  const radius = RADIUS[corners][compact ? 0 : 1];
   const resolved = resolveT3Theme(theme);
   const p = resolved.palette;
   const light = resolved.appearance === "light";
@@ -98,7 +80,13 @@ export function createUI(theme: PluginTheme, compact: boolean) {
       small: small + 4,
       tiny: tiny + 3,
     },
-    radius: compact ? 10 : 6,
+    corners,
+    radius,
+    /** For what sits inside or around something with `radius`. */
+    innerRadius: Math.max(0, radius - 1),
+    outerRadius: radius && radius + 2,
+    /** This plugin's own themes are made to be read, so nothing in them is faded. */
+    own: resolved.own,
   };
 }
 
@@ -123,8 +111,6 @@ export function webTitle(label: string): object {
     ? { accessibilityLabel: label, ref: (node: unknown) => (node as HTMLElement | null)?.setAttribute?.("title", label) }
     : { accessibilityLabel: label };
 }
-
-export const DEFAULT_ROW_TEXT: TextStyle = { includeFontPadding: false };
 
 export function ActionButton({
   ui,
@@ -171,7 +157,7 @@ export function ActionButton({
       style={({ pressed }) => ({
         width: size,
         height: size,
-        borderRadius: ui.radius - 1,
+        borderRadius: ui.innerRadius,
         alignItems: "center",
         justifyContent: "center",
         opacity: disabled ? 0.45 : pressed ? 0.62 : 1,
@@ -446,8 +432,13 @@ export function SectionHeader({
   toggle,
   dropTarget = false,
   replied = false,
+  pinned = 0,
+  onPinned,
   testID,
 }: {
+  /** Chats that belong here too but list in Pinned; a press on their number leads there. */
+  pinned?: number;
+  onPinned?: () => void;
   /** A chat inside answered and went on working. */
   replied?: boolean;
   dropTarget?: boolean;
@@ -462,7 +453,7 @@ export function SectionHeader({
     <Pressable
       testID={testID}
       accessibilityRole="button"
-      accessibilityLabel={`${label}, ${count}${replied ? ", new reply" : ""}`}
+      accessibilityLabel={`${label}, ${count}${pinned > 0 ? `, and ${pinned} pinned` : ""}${replied ? ", new reply" : ""}`}
       accessibilityState={{ expanded: open }}
       aria-expanded={open}
       disabled={count === 0}
@@ -494,6 +485,19 @@ export function SectionHeader({
         <View testID="t3-sidebar-replied" {...webTitle("A chat in here replied and went on working")}>
           <Icon icon={statusIcons(ui.p.sidebar).replied} size={14} color={ui.p.successForeground} />
         </View>
+      ) : null}
+      {pinned > 0 ? (
+        <Pressable
+          testID="t3-sidebar-working-pinned"
+          accessibilityRole="button"
+          accessibilityLabel={`${pinned} pinned and working. Scroll up to them`}
+          onPress={onPinned}
+          {...webTitle(`${pinned} more ${pinned === 1 ? "works" : "work"} in Pinned`)}
+          style={({ pressed }) => ({ height: "100%", flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, opacity: pressed ? 0.6 : 1 })}
+        >
+          <Icon name="Pin" size={12} color={ui.p.infoForeground} />
+          <Text style={{ color: ui.p.infoForeground, fontSize: ui.font.small, lineHeight: ui.line.small, fontVariant: ["tabular-nums"] }}>{pinned} pinned</Text>
+        </Pressable>
       ) : null}
       <Text
         style={{
@@ -563,7 +567,7 @@ export function PrimaryButton({
     >
       <Text
         style={{
-          color: danger ? "#ffffff" : ui.p.messageActionForeground,
+          color: danger ? (ui.own ? ui.p.sidebar : "#ffffff") : ui.p.messageActionForeground,
           fontSize: ui.font.small,
           lineHeight: ui.line.small,
           fontWeight: "600",
@@ -573,17 +577,6 @@ export function PrimaryButton({
       </Text>
     </Pressable>
   );
-}
-
-export function LoadingDots({ color }: { color: string }) {
-  return <ActivityIndicator size="small" color={color} />;
-}
-
-export function useHoverState(): [boolean, { onHoverIn: () => void; onHoverOut: () => void }] {
-  const [hover, setHover] = useState(false);
-  const onHoverIn = useCallback(() => setHover(true), []);
-  const onHoverOut = useCallback(() => setHover(false), []);
-  return [hover, { onHoverIn, onHoverOut }];
 }
 
 export function InlineError({ ui, message }: { ui: UI; message: string }) {
@@ -610,7 +603,7 @@ export const modalStyles = {
     backgroundColor: ui.c.surface2,
     borderWidth: 1,
     borderColor: ui.c.border,
-    borderRadius: ui.radius - 2,
+    borderRadius: Math.max(0, ui.radius - 2),
     paddingHorizontal: 10,
     paddingVertical: ui.compact ? 11 : 8,
     fontSize: ui.font.body,

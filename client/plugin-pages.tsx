@@ -3,7 +3,8 @@ import { getPaseoClient } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { Linking, Platform, Text } from "react-native";
+import { Linking, Platform } from "react-native";
+import { Text } from "./text";
 import { createUI, Divider, MenuItem, Sheet } from "./ui";
 
 /**
@@ -27,7 +28,7 @@ const PAGES: Readonly<Record<string, readonly Page[]>> = {
 export type PluginPage = Page & { plugin: string; hostId: string };
 
 /** The known pages of the plugins that are on, each once: the first host that has it opens it. */
-export function pluginPages(hosts: readonly { hostId: string; plugins: unknown }[]): PluginPage[] {
+function pluginPages(hosts: readonly { hostId: string; plugins: unknown }[]): PluginPage[] {
   const found = new Map<string, PluginPage>();
   for (const { hostId, plugins } of hosts) {
     if (typeof plugins !== "object" || plugins === null) continue;
@@ -42,7 +43,7 @@ export function pluginPages(hosts: readonly { hostId: string; plugins: unknown }
   return [...found.values()].sort((a, b) => a.title.localeCompare(b.title));
 }
 
-export const pagePath = ({ hostId, plugin, page }: PluginPage) =>
+const pagePath = ({ hostId, plugin, page }: PluginPage) =>
   `/h/${encodeURIComponent(hostId)}/plugin/${encodeURIComponent(plugin)}/surface/${encodeURIComponent(page)}`;
 
 /** Goes to a page of Paseo by its address; plugins have no call for pages of other plugins. */

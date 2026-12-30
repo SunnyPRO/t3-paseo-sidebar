@@ -1,14 +1,18 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
+import { Text, TextInput } from "./text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import type { StatusLook } from "../shared/preferences";
 import { cleanGroupName, GROUP_NAME_MAX, type ThreadGroup } from "../shared/groups";
 import { canSettle, canSnooze, snoozeOptions } from "../shared/state";
 import type { ThreadActions } from "./data";
-import type { Thread } from "./model";
+import { groupCount, groupWork, subagentsLabel, subagentsText, type Thread } from "./model";
 import { StateFlash, type Flash, type FlashMotion } from "./flash";
-import { ProjectMark } from "./row";
+import { PinIcon, ProjectMark } from "./row";
 import { statusIcons } from "./status-icons";
+import { isLarge, StatusFade, StatusPicture } from "./status-look";
+import { Turning } from "./turning";
 import { DragBox, TouchDragContext } from "./touch-drag";
 import { SnoozeContext } from "./snooze";
 import { ActionButton, createUI, Divider, MenuItem, modalStyles, PrimaryButton, Sheet, webTitle, withAlpha, type UI } from "./ui";
@@ -33,9 +37,12 @@ export function GroupHeading({
   ui,
   name,
   members,
+  showAgents = true,
   open,
   active,
   project,
+  pinned = false,
+  look = "mark",
   onToggle,
   onMenu,
   rowKey,
@@ -57,9 +64,12 @@ export function GroupHeading({
   ui: UI;
   name: string;
   members: readonly Thread[];
+  showAgents?: boolean;
   open: boolean;
   active: boolean;
   project?: boolean;
+  pinned?: boolean;
+  look?: StatusLook;
   onToggle: () => void;
   onMenu?: (position: { x: number; y: number } | null) => void;
   testID: string;
@@ -68,7 +78,11 @@ export function GroupHeading({
   const [hover, setHover] = useState(false);
   const ref = useRef<View | null>(null);
   const touch = useContext(TouchDragContext);
+  const work = groupWork(members);
+  const { count, text: counted } = groupCount(members);
+  // Under an open heading the rows tell their own state.
   const status = open ? null : headingStatus(members, ui);
+  const subagents = !open && showAgents && work.subagents > 0 ? subagentsText(work) : null;
   const pullRequests = new Set(members.flatMap((t) => (t.pullRequest ? [t.pullRequest.url] : []))).size;
 
   useEffect(() => {
@@ -98,14 +112,19 @@ export function GroupHeading({
         flexDirection: "row",
         alignItems: "center",
         borderRadius: ui.radius,
-        backgroundColor: dropTarget ? withAlpha(p.infoForeground, 0.14) : hover ? p.sidebarRowHover : "transparent",
+        backgroundColor: dropTarget ? withAlpha(p.infoForeground, 0.14) : active && !open ? p.sidebarRowActive : hover ? p.sidebarRowHover : "transparent",
       }}
     >
+      {look === "mark" ? null : (
+        <StatusFade fill name={`picture:${rowKey}`} id={`${status?.label}:${look}`}>
+          <StatusPicture look={look} mark={status && { ...status, busy: typeof status.icon === "string" }} height={ui.compact ? 44 : 32} ui={ui} />
+        </StatusFade>
+      )}
       <StateFlash flash={flash} motion={motion} ui={ui} />
       <Pressable
         testID={testID}
         accessibilityRole="button"
-        accessibilityLabel={`${name}, ${members.length}${status ? `, ${status.label}` : ""}${replied ? ", new reply" : ""}`}
+        accessibilityLabel={`${name}${pinned ? ", pinned" : ""}, ${count > members.length ? counted : count}${status ? `, ${status.label}` : ""}${subagents ? `, ${subagents}` : ""}${replied ? ", new reply" : ""}`}
         accessibilityState={{ expanded: open }}
         aria-expanded={open}
         onPress={onToggle}
@@ -126,6 +145,7 @@ export function GroupHeading({
           <Icon name="ChevronDown" size={12} color={p.iconMuted} />
         </View>
         {project && members[0] ? <ProjectMark thread={members[0]} name={name} ui={ui} /> : null}
+        {pinned ? <PinIcon ui={ui} /> : null}
         <Text
           numberOfLines={1}
           style={{
@@ -150,17 +170,33 @@ export function GroupHeading({
             <Icon icon={statusIcons(ui.p.sidebar).replied} size={14} color={ui.p.successForeground} />
           </View>
         ) : null}
-        {hover && onMenu && !ui.compact ? null : status ? (
-          typeof status.icon === "string" ? (
-            <Icon name={status.icon} size={14} color={status.color} />
-          ) : (
-            <Icon icon={status.icon} size={14} color={status.color} />
-          )
-        ) : (
-          <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, fontVariant: ["tabular-nums"] }}>
-            {members.length}
-          </Text>
-        )}
+        <View
+          testID="t3-sidebar-heading-count"
+          {...webTitle(counted)}
+          style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+        >
+          {open ? null : <Icon name="MessagesSquare" size={13} color={p.iconMuted} />}
+          <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, fontVariant: ["tabular-nums"] }}>{count}</Text>
+        </View>
+        {subagents ? (
+          <View testID="t3-sidebar-heading-subagents" {...webTitle(subagents)} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+            <Icon name="Bot" size={14} color={p.iconMuted} />
+            <Text style={{ color: p.secondaryLabel, fontSize: ui.font.small, fontVariant: ["tabular-nums"] }}>{subagentsLabel(work)}</Text>
+          </View>
+        ) : null}
+        {hover && onMenu && !ui.compact ? null : status && !isLarge(look) ? (
+          <View
+            testID="t3-sidebar-heading-status"
+            {...webTitle(status.label)}
+            style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+          >
+            {typeof status.icon === "string" ? (
+              <Turning><Icon name={status.icon} size={14} color={status.color} /></Turning>
+            ) : (
+              <Icon icon={status.icon} size={14} color={status.color} />
+            )}
+          </View>
+        ) : null}
       </Pressable>
       {onMenu && (hover || ui.compact) ? (
         <View style={{ marginRight: 2 }}>

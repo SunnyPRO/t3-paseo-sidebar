@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { Platform } from "react-native";
+import { moveRules } from "./turning";
 
 /** Rules React Native styles cannot express. Runs on every web layout, including compact. */
 export function installSidebarStyles(): (() => void) | undefined {
@@ -11,6 +12,7 @@ export function installSidebarStyles(): (() => void) | undefined {
     // Paseo draws a solid lettered tile when a project has no image; T3 Code's monogram replaces it.
     `${mark} > ${image}:not(:has(img)) { visibility: hidden; }`,
     `${mark}:has(> ${image} img) > [data-testid="t3-sidebar-monogram"] { visibility: hidden; }`,
+    ...moveRules(),
     '[data-testid="t3-sidebar-dimmed-mark"] { filter: grayscale(1); }',
   ].join("\n");
   document.head.append(style);
@@ -68,14 +70,6 @@ function clickSidebarAction(testId: string) {
   const trigger = findSidebar()?.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
   if (!trigger) return false;
   trigger.click();
-  return true;
-}
-
-export function closeSidebar() {
-  if (Platform.OS !== "web") return false;
-  const button = document.querySelector<HTMLElement>('[data-testid="menu-button"]');
-  if (!button) return false;
-  button.click();
   return true;
 }
 
@@ -163,4 +157,35 @@ function mountNavigation() {
     document.removeEventListener("keydown", closeOnEscape);
     window.removeEventListener("resize", reposition);
   };
+}
+
+/** The font `RoundedFont` draws with where the system has none. */
+export const ROUNDED_FAMILY = "T3 Sidebar Rounded";
+let roundedLoaded = false;
+
+/** Adds the bundled rounded font to the page, once. */
+export function loadRoundedFont(parts: readonly { range: string; data: string }[]) {
+  if (Platform.OS !== "web" || roundedLoaded || typeof FontFace === "undefined") return;
+  roundedLoaded = true;
+  for (const { range, data } of parts) {
+    const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0));
+    (document.fonts as unknown as Set<FontFace>).add(new FontFace(ROUNDED_FAMILY, bytes, { weight: "200 1000", unicodeRange: range }));
+  }
+}
+
+/**
+ * How wide `view` can grow to the right inside the page that scrolls it. Paseo keeps settings in a
+ * narrow column and leaves the rest of a wide window empty.
+ */
+export function watchRoom(view: unknown, onRoom: (width: number) => void): (() => void) | undefined {
+  if (Platform.OS !== "web" || !(view instanceof HTMLElement)) return;
+  let page = view.parentElement;
+  while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) page = page.parentElement;
+  if (!page) return;
+  const scroller = page;
+  const measure = () => onRoom(Math.floor(scroller.getBoundingClientRect().left + scroller.clientWidth - 16 - view.getBoundingClientRect().left));
+  const observer = new ResizeObserver(measure);
+  observer.observe(scroller);
+  measure();
+  return () => observer.disconnect();
 }
