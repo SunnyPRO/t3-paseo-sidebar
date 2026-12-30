@@ -33,6 +33,7 @@ All notable changes to **T3 Paseo Sidebar** are recorded here.
 
 ### Faster and fixed
 
+- On a desktop, the chat you click is marked at once instead of after Paseo has built it.
 - A changed chat goes straight into the list instead of loading all chats of that machine again.
 - Nothing counts seconds while the phone's sidebar is closed.
 - The number of background tasks leaves out scheduled heartbeats.

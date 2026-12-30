@@ -1662,6 +1662,18 @@ test("the sidebar's usual width shows every machine name", async (k) => {
     }));
   same(cut, [], "cut machine names");
 });
+test("a clicked chat is marked before it is built", async (k) => {
+  const seen = await k.row("done").evaluate(async (row) => {
+    const marked = () => (row.closest("[aria-selected]") ?? row.querySelector("[aria-selected]")).getAttribute("aria-selected");
+    row.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    return [marked(), t3.opened.length];
+  });
+  same(seen, ["true", 0], "marked, not open yet");
+  await k.wait();
+  same(await k.page.evaluate(() => t3.opened), ["done"], "opened");
+});
+
 test("light theme and a narrow sidebar keep the machine readable", async (k) => {
   const widths = await k.page.evaluate(() => [...document.querySelectorAll('[data-testid="t3-sidebar-machine"]')].map((n) => n.lastChild.clientWidth));
   ok(Math.min(...widths) >= 30, `narrowest name is ${Math.min(...widths)}px`);

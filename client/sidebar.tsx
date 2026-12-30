@@ -70,6 +70,8 @@ const NOTHING = () => {};
 const DOCK_MIN_HEIGHT = 520;
 /** How long Paseo takes to slide the sidebar away. */
 const SLIDE_MS = 240;
+/** A clicked chat that is not open by then will not open. */
+const OPEN_LIMIT_MS = 1500;
 
 /** T3 Code shows ten settled threads, then 25 more at a time. */
 const SETTLED_INITIAL_COUNT = 10;
@@ -496,7 +498,16 @@ export function T3SidebarView({
   const activeAgentKey = openKey;
   // On a phone the sidebar is on its way out by then: moving the highlight can wait for the chat.
   const laterAgentKey = useDeferredValue(activeAgentKey);
-  const selectedAgentKey = compact ? laterAgentKey : activeAgentKey;
+  /** On a desktop the chat you clicked is marked at once, while Paseo still builds it. */
+  const [clicked, setClicked] = useState<string | null>(null);
+  const selectedAgentKey = compact ? laterAgentKey : (clicked ?? activeAgentKey);
+  useEffect(() => {
+    if (clicked === null) return;
+    if (clicked === activeAgentKey) return setClicked(null);
+    // It did not open: back to the one that is.
+    const timer = setTimeout(() => setClicked(null), OPEN_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, [clicked, activeAgentKey]);
   const hostIds = useMemo(() => (data?.hosts ?? []).map((host) => host.serverId), [data]);
   const multiHost = (data?.hosts.length ?? 0) > 1;
   const hasFilters = search.trim() !== "" || projectKey !== null || needed;
@@ -574,15 +585,14 @@ export function T3SidebarView({
 
   const goTo = useCallback(
     (go: () => void) => {
-      if (!compact) return go();
-      // Paseo builds the chat first and closes the sidebar after it, so the sidebar would stand still
-      // meanwhile. Close it first, as Paseo's own list does, and open the chat once that is on screen.
+      // Paseo builds the chat in one go, and nothing else is drawn meanwhile. So what the press changes
+      // here is drawn first: the mark on the chat, or on a phone the sidebar closing, as with Paseo's own list.
       // In a browser the slide would stop halfway while the chat is built, so there it runs to its end.
       cancelAnimationFrame(opening.current.frame);
       clearTimeout(opening.current.timer);
-      current.current.dismiss();
+      if (compact) current.current.dismiss();
       opening.current.frame = requestAnimationFrame(() => {
-        opening.current.timer = setTimeout(go, Platform.OS === "web" ? SLIDE_MS : 0);
+        opening.current.timer = setTimeout(go, compact && Platform.OS === "web" ? SLIDE_MS : 0);
       });
     },
     [compact],
@@ -615,6 +625,7 @@ export function T3SidebarView({
       if (compact && current.current.selecting) return setPicked(toggleKey(selectionRef.current, thread.key, null));
       clearSelection();
       setMenu(null);
+      if (!compact) setClicked(thread.key);
       goTo(() => current.current.navigation.openAgent(thread.ref));
     },
     [clearSelection, compact, goTo],
@@ -708,7 +719,7 @@ export function T3SidebarView({
   nextChat.go = () => {
     if (!model) return;
     const listed = (["pinned", "active", "working"] as const).flatMap((section) => clustersOf(section, model.sections[section]).flatMap(({ members }) => members));
-    const from = listed.findIndex((thread) => thread.key === activeAgentKey);
+    const from = listed.findIndex((thread) => thread.key === selectedAgentKey);
     const next = [...listed.slice(from + 1), ...listed.slice(0, Math.max(0, from))].find(needsYou);
     if (next) openThread(next);
     else toast.show(from >= 0 && needsYou(listed[from]!) ? "No other chat needs you." : "No chat needs you.");
